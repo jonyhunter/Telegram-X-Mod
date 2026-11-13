@@ -66,6 +66,7 @@
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
   <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
@@ -85,12 +86,7 @@
   <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
   <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
   <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
-
-  <uses-permission android:name="com.google.android.providers.gsf.permission.READ_GSERVICES" />
-  <uses-permission android:name="com.google.android.c2dm.permission.RECEIVE" />
-
-  <uses-permission android:name="${applicationId}.permission.MAPS_RECEIVE" />
-  <uses-permission android:name="${applicationId}.permission.C2D_MESSAGE" />
+  <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
 
   <uses-permission android:name="com.sec.android.provider.badge.permission.READ" />
   <uses-permission android:name="com.sec.android.provider.badge.permission.WRITE" />
@@ -130,6 +126,7 @@
     android:name="org.thunderdog.challegram.BaseApplication"
     android:allowBackup="false"
     android:fullBackupContent="false"
+    android:dataExtractionRules="@xml/data_extraction_rules"
     android:hardwareAccelerated="true"
     android:icon="@mipmap/app_launcher"
     android:label="@string/AppName"
@@ -143,6 +140,15 @@
     tools:targetApi="37"
     tools:ignore="RtlEnabled">
 
+    <provider
+      android:name="com.google.firebase.provider.FirebaseInitProvider"
+      android:authorities="${applicationId}.firebaseinitprovider"
+      android:enabled="${firebaseMessagingEnabled}"
+      android:exported="false"
+      tools:replace="android:enabled" />
+    <meta-data
+      android:name="firebase_messaging_auto_init_enabled"
+      android:value="${firebaseMessagingEnabled}" />
     <meta-data
       android:name="firebase_analytics_collection_deactivated"
       android:value="true" />
@@ -156,7 +162,16 @@
         android:name="com.google.mlkit.vision.DEPENDENCIES"
         android:value="barcode,model2,model3" />
 
+    <receiver
+      android:name="com.google.firebase.iid.FirebaseInstanceIdReceiver"
+      android:enabled="${firebaseMessagingEnabled}"
+      tools:replace="android:enabled" />
+    <service
+      android:name="com.google.firebase.messaging.FirebaseMessagingService"
+      android:enabled="${firebaseMessagingEnabled}"
+      tools:replace="android:enabled" />
     <service android:name=".service.FirebaseListenerService"
+      android:enabled="${firebaseMessagingEnabled}"
       android:exported="false">
       <intent-filter>
         <action android:name="com.google.firebase.MESSAGING_EVENT" />
@@ -169,7 +184,7 @@
       android:stopWithTask="false" />
 
     <service
-      android:name=".service.ForegroundService"
+      android:name=".service.FetchNotificationService"
       android:enabled="true"
       android:exported="false"
       android:foregroundServiceType="specialUse"
@@ -178,6 +193,13 @@
         android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
         android:value="Telegram X is a messaging app. Users expect to receive instant new message notifications, and the app to be auto-started. A foreground service is required for push messages that require one-time end-to-end encryption key exchange (such as when users receive the first message from a new Secret Chat), for which there is no Firebase Cloud Messaging integration. Other foreground service types do not fit this use case, or can't be used on Android 15 because there are time limits or auto-starting on boot is not allowed. Using the Android work manager isn't an option either." />
     </service>
+
+    <service
+      android:name=".service.SyncContactsService"
+      android:enabled="true"
+      android:exported="false"
+      android:foregroundServiceType="dataSync"
+      android:stopWithTask="false" />
 
     <service
       android:name=".service.BootListenerService"
@@ -220,7 +242,8 @@
 
     <service
       android:name="org.thunderdog.challegram.sync.SyncService"
-      android:exported="true">
+      android:exported="true"
+      tools:ignore="ExportedService">
       <intent-filter>
         <action android:name="android.content.SyncAdapter" />
       </intent-filter>
@@ -275,8 +298,8 @@
       android:name=".receiver.TGAutoMessageReceiver"
       android:exported="false">
       <intent-filter>
-        <action android:name="org.thunderdog.challegram.ACTION_MESSAGE_REPLY" />
-        <action android:name="org.thunderdog.challegram.ACTION_MESSAGE_HEARD" />
+        <action android:name="${applicationId}.ACTION_MESSAGE_REPLY" />
+        <action android:name="${applicationId}.ACTION_MESSAGE_HEARD" />
       </intent-filter>
     </receiver>
     <receiver
@@ -303,9 +326,9 @@
       android:enabled="true"
       android:exported="false">
       <intent-filter>
-        <action android:name="org.thunderdog.challegram.END_CALL" />
-        <action android:name="org.thunderdog.challegram.DECLINE_CALL" />
-        <action android:name="org.thunderdog.challegram.ANSWER_CALL" />
+        <action android:name="${applicationId}.END_CALL" />
+        <action android:name="${applicationId}.DECLINE_CALL" />
+        <action android:name="${applicationId}.ANSWER_CALL" />
       </intent-filter>
     </receiver>
 
@@ -315,11 +338,11 @@
       android:exported="false"
       android:enabled="true">
       <intent-filter>
-        <action android:name="org.thunderdog.challegram.ACTION_PLAY_SKIP_PREVIOUS" />
-        <action android:name="org.thunderdog.challegram.ACTION_PLAY_SKIP_NEXT" />
-        <action android:name="org.thunderdog.challegram.ACTION_PLAY_STOP" />
-        <action android:name="org.thunderdog.challegram.ACTION_PLAY_PLAY" />
-        <action android:name="org.thunderdog.challegram.ACTION_PLAY_PAUSE" />
+        <action android:name="${applicationId}.ACTION_PLAY_SKIP_PREVIOUS" />
+        <action android:name="${applicationId}.ACTION_PLAY_SKIP_NEXT" />
+        <action android:name="${applicationId}.ACTION_PLAY_STOP" />
+        <action android:name="${applicationId}.ACTION_PLAY_PLAY" />
+        <action android:name="${applicationId}.ACTION_PLAY_PAUSE" />
       </intent-filter>
     </receiver>
 
@@ -337,10 +360,22 @@
       android:enabled="true"
       android:exported="false">
       <intent-filter>
-        <action android:name="org.thunderdog.challegram.ACTION_STOP_LOCATION" />
+        <action android:name="${applicationId}.ACTION_STOP_LOCATION" />
       </intent-filter>
     </receiver>
 
+
+    <activity
+      android:name=".CallActivity"
+      android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|locale|layoutDirection|uiMode"
+      android:excludeFromRecents="true"
+      android:launchMode="singleInstance"
+      android:showWhenLocked="true"
+      android:taskAffinity="${applicationId}.call"
+      android:turnScreenOn="true"
+      android:windowSoftInputMode="stateHidden|adjustPan"
+      android:exported="false"
+      tools:targetApi="o_mr1" />
 
     <activity
       android:name=".ManageSpaceActivity"

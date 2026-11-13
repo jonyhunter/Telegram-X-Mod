@@ -14,10 +14,12 @@
  */
 package org.thunderdog.challegram.telegram;
 
+import android.app.Notification;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.PorterDuff;
@@ -28,6 +30,7 @@ import android.text.TextPaint;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
 
 import org.drinkless.tdlib.TdApi;
 import org.thunderdog.challegram.Log;
@@ -36,11 +39,11 @@ import org.thunderdog.challegram.TDLib;
 import org.thunderdog.challegram.U;
 import org.thunderdog.challegram.config.Config;
 import org.thunderdog.challegram.config.Device;
+import org.thunderdog.challegram.core.Lang;
 import org.thunderdog.challegram.data.TD;
 import org.thunderdog.challegram.loader.ImageCache;
 import org.thunderdog.challegram.loader.ImageFile;
 import org.thunderdog.challegram.loader.ImageReader;
-import org.thunderdog.challegram.push.FirebaseDeviceTokenRetriever;
 import org.thunderdog.challegram.theme.ColorId;
 import org.thunderdog.challegram.theme.Theme;
 import org.thunderdog.challegram.theme.ThemeId;
@@ -50,12 +53,14 @@ import org.thunderdog.challegram.tool.Intents;
 import org.thunderdog.challegram.tool.PorterDuffPaint;
 import org.thunderdog.challegram.tool.Screen;
 import org.thunderdog.challegram.tool.UI;
+import org.thunderdog.challegram.unsorted.DeviceTokenRetrieverInstance;
 import org.thunderdog.challegram.util.DeviceTokenType;
 import org.thunderdog.challegram.util.text.Letters;
 
+import me.vkryl.core.StringUtils;
 import tgx.bridge.DeviceTokenRetriever;
-import tgx.bridge.PushManagerBridge;
 import tgx.bridge.TokenRetrieverListener;
+import tgx.td.ChatId;
 import tgx.td.Td;
 
 public class TdlibNotificationUtils {
@@ -66,9 +71,10 @@ public class TdlibNotificationUtils {
 
   public static Bitmap buildLargeIcon (Tdlib tdlib, TdApi.Chat chat, boolean allowDownload) {
     if (tdlib.isSelfChat(chat)) {
-      return buildSelfIcon(tdlib);
+      return buildSelfIcon(tdlib, chat.id);
     } else {
-      return buildLargeIcon(tdlib, chat.photo != null ? chat.photo.small : null, tdlib.chatAccentColor(chat), tdlib.chatLetters(chat), true, allowDownload);
+      return buildLargeIcon(tdlib, chat.id, chat.photo != null ? chat.photo.small : null,
+        tdlib.chatAccentColor(chat), tdlib.chatLetters(chat), true, allowDownload);
     }
   }
 
@@ -78,8 +84,66 @@ public class TdlibNotificationUtils {
     return Screen.dp(52f, MAX_DENSITY);
   }
 
-  public static Bitmap buildSelfIcon (Tdlib tdlib) {
-    Bitmap bitmap = null;
+  public static String getPersonUri (Tdlib tdlib, TdApi.User user) {
+    return !StringUtils.isEmpty(user.phoneNumber) ?
+      "tel:+" + user.phoneNumber :
+      getLocalPersonUri(tdlib, user);
+  }
+
+  public static String getLocalPersonUri (Tdlib tdlib, TdApi.User user) {
+    return "tg://user?local_id=" + tdlib.settings().getLocalChatId(ChatId.fromUserId(user.id)) +
+      "&account_id=" + tdlib.id();
+  }
+
+  @RequiresApi(Build.VERSION_CODES.LOLLIPOP)
+  public static void addCallPerson (
+    Notification.Builder builder,
+    Tdlib tdlib,
+    TdApi.User user,
+    boolean isLocked
+  ) {
+    // Do not disturb lets starred contacts and repeat callers ring
+    String uri = isLocked ? getLocalPersonUri(tdlib, user) : getPersonUri(tdlib, user);
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      android.app.Person.Builder person = new android.app.Person.Builder().setUri(uri);
+      if (!isLocked) {
+        person.setName(TD.getUserName(user));
+      }
+      builder.addPerson(person.build());
+    } else {
+      builder.addPerson(uri);
+    }
+  }
+
+  @RequiresApi(Build.VERSION_CODES.S)
+  public static android.app.Person newCallPerson (
+    Tdlib tdlib,
+    @Nullable TdApi.User user,
+    boolean isLocked,
+    @Nullable Bitmap icon
+  ) {
+    // Notification.CallStyle refuses a person without a name
+    String name = user != null && !isLocked ? TD.getUserName(user) : null;
+    android.app.Person.Builder person = new android.app.Person.Builder()
+      .setName(StringUtils.isEmpty(name) ? Lang.getString(R.string.VoipBranding) : name)
+      .setImportant(true);
+    if (user != null) {
+      person.setUri(isLocked ? getLocalPersonUri(tdlib, user) : getPersonUri(tdlib, user));
+    }
+    if (icon != null) {
+      person.setIcon(android.graphics.drawable.Icon.createWithBitmap(icon));
+    }
+    return person.build();
+  }
+
+  public static Bitmap buildSelfIcon (Tdlib tdlib, long chatId) {
+    final int size = iconSize();
+    final int color = Theme.getColor(ColorId.avatarSavedMessages, tdlib.settings().globalTheme());
+    final String key = "self_" + size + "_" + color;
+    Bitmap bitmap = cachedIcon(tdlib, chatId, key);
+    if (bitmap != null) {
+      return bitmap;
+    }
     synchronized (TdlibNotificationUtils.class) {
       if (fillingPaint == null) {
         fillingPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
@@ -101,11 +165,8 @@ public class TdlibNotificationUtils {
       lettersPaintFake.setTextSize(Screen.dp(20f, MAX_DENSITY));
 
       try {
-        int size = iconSize();
         Bitmap createdBitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(createdBitmap);
-
-        final int color = Theme.getColor(ColorId.avatarSavedMessages, tdlib.settings().globalTheme());
 
         bitmapPaint.setColor(color);
         if (Device.ROUND_NOTIFICAITON_IMAGE) {
@@ -126,8 +187,8 @@ public class TdlibNotificationUtils {
           c.restore();
         }
 
-        bitmap = createdBitmap;
         U.recycle(c);
+        bitmap = cacheIcon(tdlib, chatId, key, createdBitmap);
       } catch (Throwable t) {
         Log.e(Log.TAG_FCM, "Cannot build large icon", t);
       }
@@ -136,39 +197,59 @@ public class TdlibNotificationUtils {
     return bitmap;
   }
 
-  public static Bitmap buildLargeIcon (Tdlib tdlib, TdApi.File rawFile, TdlibAccentColor accentColor, Letters letters, boolean allowSyncDownload, boolean allowDownload) {
-    Bitmap avatarBitmap = null;
+  public static Bitmap buildLargeIcon (Tdlib tdlib, long chatId, TdApi.File rawFile,
+    TdlibAccentColor accentColor, Letters letters, boolean allowSyncDownload,
+    boolean allowDownload) {
+    boolean fileLoaded = false;
     if (rawFile != null) {
       tdlib.files().syncFile(rawFile, null, 500);
-      boolean fileLoaded = TD.isFileLoadedAndExists(rawFile);
+      fileLoaded = TD.isFileLoadedAndExists(rawFile);
       if (!fileLoaded && allowSyncDownload && allowDownload) {
         tdlib.files().downloadFileSync(rawFile, TdlibFilesManager.PRIORITY_NOTIFICATION_AVATAR, 1000, null, null, null);
         fileLoaded = TD.isFileLoadedAndExists(rawFile);
       }
-      if (fileLoaded) {
-        ImageFile file = new ImageFile(tdlib, rawFile);
-        file.setSize(iconSize());
-        avatarBitmap = ImageCache.instance().getBitmap(file);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && avatarBitmap != null) {
-          if (avatarBitmap.getConfig() == Bitmap.Config.HARDWARE) {
-            avatarBitmap = null;
-          }
-        }
-        if (avatarBitmap == null) {
-          try {
-            avatarBitmap = ImageReader.decodeFile(rawFile.local.path, null);
-          } catch (Throwable t) {
-            Log.e(Log.TAG_FCM, "Cannot get local file for large icon, building placeholder...", t);
-          }
-        }
-      } else if (allowDownload) {
+      if (!fileLoaded && allowDownload) {
         if (!Config.DEBUG_DISABLE_DOWNLOAD) {
           tdlib.client().send(new TdApi.DownloadFile(rawFile.id, TdlibFilesManager.PRIORITY_NOTIFICATION_MEDIA, 0, 0, false), tdlib.silentHandler());
         }
       }
     }
 
-    Bitmap bitmap = null;
+    final int size = iconSize();
+    final @ThemeId int themeId = tdlib.settings().globalTheme();
+    final int color = Theme.toColorInt(accentColor.getPrimaryComplexColor(), themeId);
+    final int lettersColor = Theme.toColorInt(accentColor.getPrimaryContentComplexColor(), themeId);
+    final String key = fileLoaded ?
+      "avatar_" + rawFile.id + "_" + size + "_" + color :
+      "letters_" + letters.text + "_" + letters.needFakeBold + "_" + size + "_" + color + "_" +
+        lettersColor;
+    Bitmap bitmap = cachedIcon(tdlib, chatId, key);
+    if (bitmap != null) {
+      return bitmap;
+    }
+
+    Bitmap avatarBitmap = null;
+    if (fileLoaded) {
+      ImageFile file = new ImageFile(tdlib, rawFile);
+      file.setSize(size);
+      avatarBitmap = ImageCache.instance().getBitmap(file);
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && avatarBitmap != null) {
+        if (avatarBitmap.getConfig() == Bitmap.Config.HARDWARE) {
+          avatarBitmap = null;
+        }
+      }
+      if (avatarBitmap == null) {
+        try {
+          BitmapFactory.Options opts = ImageReader.getImageSize(rawFile.local.path);
+          opts.inSampleSize = ImageReader.calculateInSampleSize(opts, size, size);
+          opts.inJustDecodeBounds = false;
+          avatarBitmap = ImageReader.decodeFile(rawFile.local.path, opts);
+        } catch (Throwable t) {
+          Log.e(Log.TAG_FCM, "Cannot get local file for large icon, building placeholder...", t);
+        }
+      }
+    }
+
     synchronized (TdlibNotificationUtils.class) {
       if (fillingPaint == null) {
         fillingPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
@@ -190,13 +271,8 @@ public class TdlibNotificationUtils {
       lettersPaintFake.setTextSize(Screen.dp(20f, MAX_DENSITY));
 
       try {
-        int size = iconSize();
         Bitmap createdBitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(createdBitmap);
-
-        long complexColor = accentColor.getPrimaryComplexColor();
-        final @ThemeId int themeId = tdlib.settings().globalTheme();
-        final int color = Theme.toColorInt(complexColor, themeId);
 
         bitmapPaint.setColor(color);
         if (Device.ROUND_NOTIFICAITON_IMAGE) {
@@ -207,8 +283,6 @@ public class TdlibNotificationUtils {
         }
 
         if (avatarBitmap == null) {
-          final long lettersComplexColor = accentColor.getPrimaryContentComplexColor();
-          final int lettersColor = Theme.toColorInt(lettersComplexColor, themeId);
           final Paint paint = letters.needFakeBold ? lettersPaintFake : lettersPaint;
           paint.setColor(lettersColor);
           c.drawText(letters.text, size / 2f - U.measureText(letters.text, letters.needFakeBold ? lettersPaintFake : lettersPaint) / 2, size / 2f + Screen.dp(8f, MAX_DENSITY), paint);
@@ -219,14 +293,29 @@ public class TdlibNotificationUtils {
           c.drawBitmap(avatarBitmap, size / 2f - avatarBitmap.getWidth() / 2f, size / 2f - avatarBitmap.getHeight() / 2f, bitmapPaint);
           c.restore();
         }
-        bitmap = createdBitmap;
         U.recycle(c);
+        // An avatar that wasn't decoded isn't kept: it may decode next time
+        bitmap = fileLoaded && avatarBitmap == null ? createdBitmap :
+          cacheIcon(tdlib, chatId, key, createdBitmap);
       } catch (Throwable t) {
         Log.e(Log.TAG_FCM, "Cannot build large icon", t);
       }
     }
 
     return bitmap;
+  }
+
+  @Nullable
+  private static Bitmap cachedIcon (Tdlib tdlib, long chatId, String key) {
+    return Config.REUSE_NOTIFICATION_ICONS ?
+      tdlib.context().notificationIcons().get(tdlib.id(), chatId, key) : null;
+  }
+
+  private static Bitmap cacheIcon (Tdlib tdlib, long chatId, String key, Bitmap createdBitmap) {
+    if (!Config.REUSE_NOTIFICATION_ICONS) {
+      return createdBitmap;
+    }
+    return tdlib.context().notificationIcons().put(tdlib.id(), chatId, key, createdBitmap);
   }
 
   static PendingIntent newIntent (int accountId, long forLocalChatId, long specificMessageId) {
@@ -241,27 +330,6 @@ public class TdlibNotificationUtils {
     public NotificationInitializationFailedError () {
       super("Notifications not initialized");
     }
-  }
-
-  private static DeviceTokenRetriever deviceTokenRetriever;
-
-  public static synchronized boolean initialize () {
-    if (deviceTokenRetriever == null) {
-      DeviceTokenRetriever retriever = PushManagerBridge.onCreateNewTokenRetriever(UI.getAppContext());
-      //noinspection ConstantConditions
-      if (retriever == null) {
-        return false;
-      }
-      deviceTokenRetriever = retriever;
-    }
-    return deviceTokenRetriever.initialize(UI.getAppContext());
-  }
-
-  public static @NonNull DeviceTokenRetriever getDeviceTokenRetriever () {
-    if (deviceTokenRetriever == null) {
-      initialize();
-    }
-    return deviceTokenRetriever;
   }
 
   @DeviceTokenType
@@ -302,7 +370,8 @@ public class TdlibNotificationUtils {
   }
 
   private static void getDeviceTokenImpl (Context context, int retryCount, TokenRetrieverListener listener) {
-    if (initialize()) {
+    if (DeviceTokenRetrieverInstance.initialize()) {
+      DeviceTokenRetriever deviceTokenRetriever = DeviceTokenRetrieverInstance.get();
       TDLib.Tag.notifications("Retrieving device token via %s... retryCount: %d", deviceTokenRetriever.name, retryCount);
       deviceTokenRetriever.retrieveDeviceToken(context, listener);
     } else {

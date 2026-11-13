@@ -3,6 +3,7 @@ package org.thunderdog.challegram.service
 import android.content.Context
 import com.google.firebase.FirebaseApp
 import me.vkryl.core.isEmpty
+import org.thunderdog.challegram.BuildConfig
 import org.thunderdog.challegram.U
 import tgx.bridge.DeviceTokenRetriever
 import tgx.bridge.PushManagerBridge
@@ -10,9 +11,10 @@ import java.util.regex.Pattern
 
 abstract class DefaultFirebaseTokenRetriever : DeviceTokenRetriever("firebase") {
   override fun isAvailable(context: Context): Boolean =
-    U.isGooglePlayServicesAvailable(context)
+    BuildConfig.FIREBASE_MESSAGING_ENABLED && U.isGooglePlayServicesAvailable(context)
 
   override fun performInitialization(context: Context): Boolean {
+    if (!BuildConfig.FIREBASE_MESSAGING_ENABLED) return false
     try {
       PushManagerBridge.log("FirebaseApp is initializing...")
       if (FirebaseApp.initializeApp(context) != null) {

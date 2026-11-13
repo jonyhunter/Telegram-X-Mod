@@ -56,6 +56,7 @@ import org.thunderdog.challegram.navigation.MoreDelegate;
 import org.thunderdog.challegram.navigation.NavigationController;
 import org.thunderdog.challegram.navigation.ViewController;
 import org.thunderdog.challegram.support.ViewSupport;
+import org.thunderdog.challegram.telegram.CallProblems;
 import org.thunderdog.challegram.telegram.ConnectionListener;
 import org.thunderdog.challegram.telegram.GlobalTokenStateListener;
 import org.thunderdog.challegram.telegram.SessionListener;
@@ -334,6 +335,13 @@ public class SettingsController extends ViewController<Void> implements
     long oldProblematicChatId = this.problematicChatId;
     boolean hasNotificationError = tdlib.notifications().hasLocalNotificationProblem();
     int notificationErrorDescriptionRes = hasNotificationError ? getNotificationErrorDescription() : 0;
+    @CallProblems.Type int callProblem = CallProblems.get(tdlib);
+    if (callProblem != CallProblems.Type.NONE &&
+      !tdlib.notifications().areNotificationsBlockedGlobally()) {
+      hasNotificationError = true;
+      notificationErrorDescriptionRes = CallProblems.getDescription(callProblem);
+      this.problematicChatId = 0;
+    }
     boolean hadDescription = this.notificationErrorDescriptionRes != 0;
     boolean hasDescription = notificationErrorDescriptionRes != 0;
 
@@ -552,7 +560,7 @@ public class SettingsController extends ViewController<Void> implements
               view.setText(obtainWrapper(Lang.getString(R.string.ReminderSetLoginEmailText), action.getConstructor()));
               break;
             default:
-              Td.assertSuggestedAction_a78df4c9();
+              Td.assertSuggestedAction_17e8d183();
               throw Td.unsupported(action);
           }
         } else if (itemId == R.id.btn_birthdate) {
@@ -875,7 +883,7 @@ public class SettingsController extends ViewController<Void> implements
         item = new ListItem(ListItem.TYPE_INFO_MULTILINE, R.id.btn_suggestion, R.drawable.baseline_alternate_email_24, R.string.ReminderSetLoginEmail);
         break;
       default:
-        Td.assertSuggestedAction_a78df4c9();
+        Td.assertSuggestedAction_17e8d183();
         throw Td.unsupported(action);
     }
     item
@@ -1021,7 +1029,7 @@ public class SettingsController extends ViewController<Void> implements
   private boolean setUsername (@Nullable TdApi.User myUser) {
     TdApi.Usernames usernames = myUser != null ? myUser.usernames : null;
     if (myUser != null && usernames == null) {
-      usernames = new TdApi.Usernames(new String[0], new String[0], "", new String[0]);
+      usernames = new TdApi.Usernames(new String[0], new String[0], "", new String[0], "");
     }
     if ((myUsernames == null && usernames != null) || (myUsernames != null && !Td.equalsTo(myUsernames, usernames))) {
       this.myUsernames = usernames;
@@ -1085,10 +1093,11 @@ public class SettingsController extends ViewController<Void> implements
     SourceCodeType.TGCALLS,
     SourceCodeType.WEBRTC,
     SourceCodeType.FFMPEG,
-    SourceCodeType.WEBP
+    SourceCodeType.WEBP,
+    SourceCodeType.OPENSSL
   })
   private @interface SourceCodeType {
-    int TELEGRAM_X = 0, TDLIB = 1, TGCALLS = 2, WEBRTC = 3, FFMPEG = 4, WEBP = 5;
+    int TELEGRAM_X = 0, TDLIB = 1, TGCALLS = 2, WEBRTC = 3, FFMPEG = 4, WEBP = 5, OPENSSL = 6;
   }
 
   private void viewSourceCode (@SourceCodeType int sourceCodeType) {
@@ -1115,6 +1124,9 @@ public class SettingsController extends ViewController<Void> implements
         break;
       case SourceCodeType.WEBP:
         url = BuildConfig.WEBP_COMMIT_URL;
+        break;
+      case SourceCodeType.OPENSSL:
+        url = BuildConfig.OPENSSL_COMMIT_URL;
         break;
       default:
         throw new IllegalArgumentException(Integer.toString(sourceCodeType));
@@ -1182,6 +1194,7 @@ public class SettingsController extends ViewController<Void> implements
         if (appBuildInfo.getTdlibCommitFull() != null) {
           b.item(new OptionItem(R.id.btn_tdlib, Lang.getCharSequence(R.string.format_commit, "TDLib " + Td.tdlibVersion(), Td.tdlibCommitHash()), OptionColor.NORMAL, R.drawable.baseline_tdlib_24));
         }
+        b.item(new OptionItem(R.id.btn_openssl, Lang.getCharSequence(R.string.format_commit, "OpenSSL " + BuildConfig.OPENSSL_VERSION_FULL, BuildConfig.OPENSSL_COMMIT), OptionColor.NORMAL, R.drawable.baseline_lock_24));
         b.item(new OptionItem(R.id.btn_tgcalls, Lang.getCharSequence(R.string.format_commit, "tgcalls", BuildConfig.TGCALLS_COMMIT), OptionColor.NORMAL, R.drawable.baseline_phone_in_talk_24));
         b.item(new OptionItem(R.id.btn_webrtc, Lang.getCharSequence(R.string.format_commit, "WebRTC", BuildConfig.WEBRTC_COMMIT), OptionColor.NORMAL, R.drawable.baseline_webrtc_24));
         b.item(new OptionItem(R.id.btn_ffmpeg, Lang.getCharSequence(R.string.format_commit, "FFmpeg", BuildConfig.FFMPEG_COMMIT), OptionColor.NORMAL, R.drawable.baseline_ffmpeg_24));
@@ -1197,6 +1210,8 @@ public class SettingsController extends ViewController<Void> implements
             viewSourceCode(SourceCodeType.TELEGRAM_X);
           } else if (id == R.id.btn_tdlib) {
             viewSourceCode(SourceCodeType.TDLIB);
+          } else if (id == R.id.btn_openssl) {
+            viewSourceCode(SourceCodeType.OPENSSL);
           } else if (id == R.id.btn_webrtc) {
             viewSourceCode(SourceCodeType.WEBRTC);
           } else if (id == R.id.btn_ffmpeg) {
@@ -1305,7 +1320,7 @@ public class SettingsController extends ViewController<Void> implements
         return;
       }
       default: {
-        Td.assertSuggestedAction_a78df4c9();
+        Td.assertSuggestedAction_17e8d183();
         throw Td.unsupported(suggestedAction);
       }
     }
@@ -1437,7 +1452,7 @@ public class SettingsController extends ViewController<Void> implements
     }
 
     SpannableStringBuilder b = new SpannableStringBuilder();
-    b.append(Lang.getMarkdownStringSecure(this, R.string.AppSignature, BuildConfig.VERSION_NAME));
+    b.append(Lang.getMarkdownStringSecure(this, R.string.AppSignature, U.getVersionName()));
 
     showOptions(b, ids.get(), strings.get(), colors.get(), icons.get(), (itemView, id) -> {
       if (id == R.id.btn_copyText) {

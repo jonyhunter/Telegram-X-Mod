@@ -78,6 +78,8 @@ import org.thunderdog.challegram.tool.Strings;
 import org.thunderdog.challegram.tool.TGCountry;
 import org.thunderdog.challegram.tool.UI;
 import org.thunderdog.challegram.ui.EditRightsController;
+import org.thunderdog.challegram.unsorted.AppContext;
+import org.thunderdog.challegram.unsorted.DeviceTokenRetrieverInstance;
 import org.thunderdog.challegram.unsorted.Passcode;
 import org.thunderdog.challegram.unsorted.Settings;
 import org.thunderdog.challegram.util.ChangeLogList;
@@ -434,7 +436,6 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
   private final HashMap<Long, TdApi.ChatActiveStories> activeStories = new HashMap<>();
   private final SparseIntArray storyListChatCount = new SparseIntArray();
   private final SparseArrayCompat<StoryList> storyLists = new SparseArrayCompat<>();
-  private final HashMap<String, TdApi.ForumTopicInfo> forumTopicInfos = new HashMap<>();
   private final HashMap<String, TdlibChatList> chatLists = new HashMap<>();
   private final StickerSet
     animatedTgxEmoji = new StickerSet(AnimatedEmojiListener.TYPE_TGX, "AnimatedTgxEmojies", false),
@@ -444,6 +445,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
   private final TdlibCache cache;
   private final TdlibEmojiManager emoji;
   private final TdlibEmojiReactionsManager reactions;
+  private final TdlibForumTopicManager topics;
   private final TdlibOutlineManager outline;
   private final TdlibSingleton<TdApi.Stickers> genericReactionEffects;
   private final TdlibListeners listeners;
@@ -521,7 +523,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
         BuildConfig.TELEGRAM_API_ID,
         BuildConfig.TELEGRAM_API_HASH,
         null, null, null, // updateParameters
-        BuildConfig.VERSION_NAME
+        U.getVersionName()
       );
     } else {
       this.parameters = new TdApi.SetTdlibParameters(
@@ -534,7 +536,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
         BuildConfig.TELEGRAM_API_ID,
         BuildConfig.TELEGRAM_API_HASH,
         null, null, null, // updateParameters
-        BuildConfig.VERSION_NAME
+        U.getVersionName()
       );
     }
 
@@ -548,6 +550,11 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     this.cache = new TdlibCache(this);
     if (needMeasure) {
       Log.v("INITIALIZATION: Tdlib.cache -> %dms", SystemClock.uptimeMillis() - ms);
+      ms = SystemClock.uptimeMillis();
+    }
+    this.topics = new TdlibForumTopicManager(this);
+    if (needMeasure) {
+      Log.v("INITIALIZATION: Tdlib.topics -> %dms", SystemClock.uptimeMillis() - ms);
       ms = SystemClock.uptimeMillis();
     }
     this.emoji = new TdlibEmojiManager(this);
@@ -674,31 +681,50 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     }
     TDLib.Tag.notifications("Registering device token... accountId:%d", accountId);
     context.setDeviceRegistered(accountId, false);
-    incrementReferenceCount(REFERENCE_TYPE_JOB);
+    incrementJobReferenceCount(JOB_ID_CHECK_DEVICE_TOKEN);
     send(new TdApi.RegisterDevice(deviceToken, otherUserIds), (pushReceiverId, error) -> {
-      if (pushReceiverId != null) {
-        TDLib.Tag.notifications("Successfully registered device token:%s, accountId:%d, otherUserIdsCount:%d", deviceToken, accountId, otherUserIds.length);
-        Settings.instance().putNotificationReceiverId(pushReceiverId.id, accountId);
-        TdlibSettingsManager.setRegisteredDevice(accountId, myUserId, deviceToken, otherUserIds);
-        context().setDeviceRegistered(accountId, true);
-        context().unregisterDevices(instanceMode, accountId, availableUserIds);
-        U.run(onDone);
-      } else {
-        int seconds = Math.max(5, TD.getFloodErrorSeconds(error.code, error.message, 5));
-        if (seconds > 60 && isDebugInstance()) {
-          TDLib.Tag.notifications("Unable to register device token, flood is %d seconds, ignoring: %s, accountId:%d", seconds, TD.toErrorString(error), accountId);
-          context.setDeviceRegistered(accountId, true);
+      try {
+        if (pushReceiverId != null) {
+          TDLib.Tag.notifications("Successfully registered device token:%s, accountId:%d, otherUserIdsCount:%d", deviceToken, accountId, otherUserIds.length);
+          Settings.instance().putNotificationReceiverId(pushReceiverId.id, accountId);
+          TdlibSettingsManager.setRegisteredDevice(accountId, myUserId, deviceToken, otherUserIds);
+          context().setDeviceRegistered(accountId, true);
+          context().unregisterDevices(instanceMode, accountId, availableUserIds);
           U.run(onDone);
         } else {
-          TDLib.Tag.notifications("Unable to register device token, retrying in %d seconds: %s, accountId:%d", seconds, TD.toErrorString(error), accountId);
-          client().send(new TdApi.SetAlarm(seconds), ignored -> checkDeviceTokenImpl(onDone));
+          int seconds = Math.max(5, TD.getFloodErrorSeconds(error.code, error.message, 5));
+          if (seconds > 60 && isDebugInstance()) {
+            TDLib.Tag.notifications("Unable to register device token, flood is %d seconds, ignoring: %s, accountId:%d", seconds, TD.toErrorString(error), accountId);
+            context.setDeviceRegistered(accountId, true);
+            U.run(onDone);
+          } else {
+            TDLib.Tag.notifications("Unable to register device token, retrying in %d seconds: %s, accountId:%d", seconds, TD.toErrorString(error), accountId);
+            client().send(new TdApi.SetAlarm(seconds), ignored -> checkDeviceTokenImpl(onDone));
+          }
         }
+      } finally {
+        decrementJobReferenceCount(JOB_ID_CHECK_DEVICE_TOKEN);
       }
-      decrementReferenceCount(REFERENCE_TYPE_JOB);
     });
   }
 
   // Use count
+
+  private static final String JOB_ID_CHECK_DEVICE_TOKEN = "checkDeviceToken";
+  private static final String JOB_ID_LIVE_LOCATION = "liveLocation";
+  private static final String JOB_ID_ACTIVE_CALL = "activeCall";
+  private static final String JOB_ID_UI = "ui";
+  private static final String JOB_ID_NOTIFICATION = "notification";
+  private static final String JOB_ID_CLEAN_UP = "unauth";
+  private static final String JOB_ID_SIGN_OUT = "signOut";
+  private static final String JOB_ID_CHANGE_LOG = "change_log";
+  private static final String JOB_ID_RUNNABLE = "runnable";
+  private static final String JOB_ID_EXECUTE = "execute";
+  private static final String JOB_ID_SYNC = "sync";
+  private static final String JOB_ID_MESSAGE = "message";
+  private static final String JOB_ID_VERIFICATION = "verification";
+  private static final String JOB_ID_RECAPTCHA = "recaptcha";
+  private static final String JOB_ID_JOB = "job";
 
   private static final int REFERENCE_TYPE_UI = 0;
   private static final int REFERENCE_TYPE_JOB = 1;
@@ -714,54 +740,54 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
   public void changeLocationReferenceCount (int deltaCount) {
     if (deltaCount > 0) {
       do {
-        incrementReferenceCount(REFERENCE_TYPE_LOCATION);
+        incrementReferenceCount(REFERENCE_TYPE_LOCATION, JOB_ID_LIVE_LOCATION);
       } while (--deltaCount > 0);
     } else if (deltaCount < 0) {
       do {
-        decrementReferenceCount(REFERENCE_TYPE_LOCATION);
+        decrementReferenceCount(REFERENCE_TYPE_LOCATION, JOB_ID_LIVE_LOCATION);
       } while (++deltaCount < 0);
     }
   }
 
   public void incrementCallReferenceCount () {
-    incrementReferenceCount(REFERENCE_TYPE_CALL);
+    incrementReferenceCount(REFERENCE_TYPE_CALL, JOB_ID_ACTIVE_CALL);
   }
 
   public void decrementCallReferenceCount () {
-    decrementReferenceCount(REFERENCE_TYPE_CALL);
+    decrementReferenceCount(REFERENCE_TYPE_CALL, JOB_ID_ACTIVE_CALL);
   }
 
   public void incrementUiReferenceCount () {
-    incrementReferenceCount(REFERENCE_TYPE_UI);
+    incrementReferenceCount(REFERENCE_TYPE_UI, JOB_ID_UI);
   }
 
   public void decrementUiReferenceCount () {
-    decrementReferenceCount(REFERENCE_TYPE_UI);
+    decrementReferenceCount(REFERENCE_TYPE_UI, JOB_ID_UI);
   }
 
   void incrementNotificationReferenceCount () {
-    incrementReferenceCount(REFERENCE_TYPE_NOTIFICATION);
+    incrementReferenceCount(REFERENCE_TYPE_NOTIFICATION, JOB_ID_NOTIFICATION);
   }
 
   void decrementNotificationReferenceCount () {
-    decrementReferenceCount(REFERENCE_TYPE_NOTIFICATION);
+    decrementReferenceCount(REFERENCE_TYPE_NOTIFICATION, JOB_ID_NOTIFICATION);
   }
 
-  void incrementJobReferenceCount () {
-    incrementReferenceCount(REFERENCE_TYPE_JOB);
+  void incrementJobReferenceCount (String id) {
+    incrementReferenceCount(REFERENCE_TYPE_JOB, id);
   }
 
-  void decrementJobReferenceCount () {
-    decrementReferenceCount(REFERENCE_TYPE_JOB);
+  void decrementJobReferenceCount (String id) {
+    decrementReferenceCount(REFERENCE_TYPE_JOB, id);
   }
 
-  private void incrementReferenceCount (int type) {
+  private void incrementReferenceCount (int type, String id) {
     boolean wakeup;
     int referenceCount;
     synchronized (clientLock) {
       referenceCount = this.referenceCount.incrementAndGet();
       wakeup = referenceCount == 1;
-      Log.v(Log.TAG_ACCOUNTS, "accountId:%d, referenceCount:%d, type:%d", accountId, referenceCount, type);
+      Log.v(Log.TAG_ACCOUNTS, "+ accountId:%d, referenceCount:%d, type:%d, id:%s", accountId, referenceCount, type, id);
       if (type == REFERENCE_TYPE_UI)
         account().markAsUsed();
       schedulePause();
@@ -776,7 +802,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     }
   }
 
-  private void decrementReferenceCount (int type) {
+  private void decrementReferenceCount (int type, String id) {
     int referenceCount;
     synchronized (clientLock) {
       referenceCount = this.referenceCount.decrementAndGet();
@@ -785,7 +811,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
         Tracer.onOtherError(e);
         throw e;
       }
-      Log.v(Log.TAG_ACCOUNTS, "accountId:%d, referenceCount:%d, type:%d", accountId, referenceCount, type);
+      Log.v(Log.TAG_ACCOUNTS, "- accountId:%d, referenceCount:%d, type:%d, id:%s", accountId, referenceCount, type, id);
       schedulePause();
     }
     if (referenceCount == 0) {
@@ -901,12 +927,12 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
         if (after != null)
           after.run();
       } else {
-        incrementReferenceCount(REFERENCE_TYPE_JOB);
+        incrementJobReferenceCount(JOB_ID_CLEAN_UP);
         deleteAllFiles(success -> {
           if (success) {
             context().markNoPrivateData(accountId);
           }
-          decrementReferenceCount(REFERENCE_TYPE_JOB);
+          decrementJobReferenceCount(JOB_ID_CLEAN_UP);
         });
       }
     });
@@ -1122,13 +1148,13 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     switchToNextAuthorizedAccount();
     boolean isMulti = context().isMultiUser();
     String name = isMulti ? TD.getUserName(account().getFirstName(), account().getLastName()) : null;
-    incrementReferenceCount(REFERENCE_TYPE_JOB);
-    /*deleteAllFiles(ignored -> */client().send(new TdApi.LogOut(), result -> {
+    incrementJobReferenceCount(JOB_ID_SIGN_OUT);
+    send(new TdApi.LogOut(), (ok, error) -> {
       if (isMulti) {
         UI.showToast(Lang.getString(R.string.SignedOutAs, name), Toast.LENGTH_SHORT);
       }
-      decrementReferenceCount(REFERENCE_TYPE_JOB);
-    })/*)*/;
+      decrementJobReferenceCount(JOB_ID_SIGN_OUT);
+    });
   }
 
   public void destroy () {
@@ -1338,6 +1364,11 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     updateUtcTimeOffset();
   }
 
+  @Override
+  public void onTimeFormatChanged () {
+    cache().onTimeFormatChanged();
+  }
+
   private boolean isOptimizing;
 
   public boolean isOptimizing () {
@@ -1398,7 +1429,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
       List<TdApi.Function<?>> functions = new ArrayList<>();
       ChangeLogList.collectChangeLogs(prevVersion, functions, updates, test);
       if (!updates.isEmpty()) {
-        incrementReferenceCount(REFERENCE_TYPE_JOB); // starting task
+        incrementJobReferenceCount(JOB_ID_CHANGE_LOG); // starting task
         functions.add(new TdApi.CreatePrivateChat(TdConstants.TELEGRAM_ACCOUNT_ID, false));
         if (options.telegramServiceNotificationsChatId != 0 && options.telegramServiceNotificationsChatId != TdConstants.TELEGRAM_ACCOUNT_ID) {
           functions.add(new TdApi.GetChat(options.telegramServiceNotificationsChatId));
@@ -1416,7 +1447,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
                 Log.e("Received error while sending change log: %s", TD.toErrorString(object));
               }
               if (remainingUpdates.decrementAndGet() == 0) {
-                decrementReferenceCount(REFERENCE_TYPE_JOB); // ending task
+                decrementJobReferenceCount(JOB_ID_CHANGE_LOG); // ending task
               }
             };
             for (TdApi.InputMessageContent content : updates) {
@@ -1778,18 +1809,37 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     }
   }
 
-  public void runOnTdlibThread (@NonNull Runnable runnable) {
+  public void executeOnTdlibThread (@NonNull Runnable runnable) {
+    if (inTdlibThread()) {
+      runnable.run();
+    } else {
+      postOnTdlibThread(runnable);
+    }
+  }
+
+  public void postOnTdlibThread (@NonNull Runnable runnable) {
     runOnTdlibThread(runnable, 0, true);
+  }
+
+  @Deprecated
+  public void runOnTdlibThread (@NonNull Runnable runnable) {
+    postOnTdlibThread(runnable);
   }
 
   public void runOnTdlibThread (@NonNull Runnable runnable, double timeoutSeconds, boolean acquireReference) {
     if (acquireReference) {
-      incrementReferenceCount(REFERENCE_TYPE_JOB);
+      String id;
+      if (Config.DEBUG_TDLIB_REFERENCES) {
+        id = JOB_ID_RUNNABLE + "_" + Log.toString(Log.generateException(2));
+      } else {
+        id = JOB_ID_RUNNABLE;
+      }
+      incrementJobReferenceCount(id);
     }
     clientHolder().runOnTdlibThread(() -> {
       runnable.run();
       if (acquireReference) {
-        decrementReferenceCount(REFERENCE_TYPE_JOB);
+        decrementJobReferenceCount(JOB_ID_RUNNABLE);
       }
     }, timeoutSeconds);
   }
@@ -1926,7 +1976,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
   }
 
   public boolean isBadInstantView (TdApi.WebPageInstantView instantView) {
-    return instantView == null || !instantView.isFull || instantView.pageBlocks == null || instantView.pageBlocks.length == 0 || !TD.hasInstantView(instantView.version);
+    return instantView == null || !instantView.isFull || instantView.blocks == null || instantView.blocks.length == 0 || !TD.hasInstantView(instantView.version);
   }
 
   public void fetchInstantView (String url, ResultHandler<TdApi.WebPageInstantView> callback) {
@@ -2258,7 +2308,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     final AtomicReference<TdApi.Object> response = new AtomicReference<>();
     Runnable act = () -> {
       if (requiresTdlibInitialization) {
-        incrementReferenceCount(REFERENCE_TYPE_REQUEST_EXECUTION);
+        incrementReferenceCount(REFERENCE_TYPE_REQUEST_EXECUTION, JOB_ID_EXECUTE);
       }
       client().send(function, object -> {
         synchronized (response) {
@@ -2266,7 +2316,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
           latch.countDown();
         }
         if (requiresTdlibInitialization) {
-          decrementReferenceCount(REFERENCE_TYPE_REQUEST_EXECUTION);
+          decrementReferenceCount(REFERENCE_TYPE_REQUEST_EXECUTION, JOB_ID_EXECUTE);
         }
       });
     };
@@ -2317,6 +2367,10 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
 
   public TdlibEmojiManager emoji () {
     return emoji;
+  }
+
+  public TdlibForumTopicManager topics () {
+    return topics;
   }
 
   public TdlibEmojiReactionsManager reactions () {
@@ -2629,13 +2683,6 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
         ui().post(() -> callback.runWithData(chat(ChatId.fromUserId(userId))));
       }
     });
-  }
-
-  public @Nullable TdApi.ForumTopicInfo forumTopicInfo (long chatId, long messageThreadId) {
-    String cacheKey = chatId + "_" + messageThreadId;
-    synchronized (dataLock) {
-      return forumTopicInfos.get(cacheKey);
-    }
   }
 
   public @Nullable TdApi.Chat chat (long chatId) {
@@ -4134,7 +4181,8 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
   }
 
   public boolean isRepliesChat (long chatId) {
-    return (options.repliesBotChatId != 0 && options.repliesBotChatId == chatId) || (chatId == ChatId.fromUserId(options.repliesBotUserId));
+    return (options.repliesBotChatId != 0 && options.repliesBotChatId == chatId) ||
+      chatId == ChatId.fromUserId(TdConstants.TELEGRAM_REPLIES_BOT_ACCOUNT_ID);
   }
 
   public boolean hasMessageThreads (long chatId) {
@@ -4519,7 +4567,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     switch (reactionType.getConstructor()) {
       case TdApi.ReactionTypeEmoji.CONSTRUCTOR: {
         TdApi.ReactionTypeEmoji emoji = (TdApi.ReactionTypeEmoji) reactionType;
-        RunnableData<TdlibEmojiReactionsManager.Entry> emojiReactionWatcher = (newEntry) -> {
+        TdlibDataManager.Callback<TdlibEmojiReactionsManager.Entry> emojiReactionWatcher = (newEntry, inPlace) -> {
           if (newEntry.value != null) {
             TGReaction reaction = new TGReaction(this, newEntry.value);
             synchronized (dataLock) {
@@ -4548,7 +4596,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
       }
       case TdApi.ReactionTypeCustomEmoji.CONSTRUCTOR: {
         TdApi.ReactionTypeCustomEmoji customEmoji = (TdApi.ReactionTypeCustomEmoji) reactionType;
-        RunnableData<TdlibEmojiManager.Entry> customReactionWatcher = (newEntry) -> {
+        TdlibDataManager.Callback<TdlibEmojiManager.Entry> customReactionWatcher = (newEntry, inPlace) -> {
           if (newEntry.value != null) {
             TGReaction reaction = new TGReaction(this, newEntry.value);
             synchronized (dataLock) {
@@ -4688,7 +4736,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
 
   public String emailMetadata () {
     return Lang.getString(R.string.email_metadata,
-      BuildConfig.VERSION_NAME,
+      U.getVersionName(),
       languagePackId,
       TdlibManager.getSystemLanguageCode(),
       TdlibManager.getSystemVersion());
@@ -4737,17 +4785,17 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
   }
 
   public void sendMessage (long chatId, @Nullable TdApi.MessageTopic topicId, @Nullable TdApi.InputMessageReplyTo replyTo, TdApi.MessageSendOptions options, TdApi.Animation animation) {
-    TdApi.InputMessageContent inputMessageContent = new TdApi.InputMessageAnimation(new TdApi.InputFileId(animation.animation.id), null, null, animation.duration, animation.width, animation.height, null, false, false);
+    TdApi.InputMessageContent inputMessageContent = new TdApi.InputMessageAnimation(new TdApi.InputAnimation(new TdApi.InputFileId(animation.animation.id), null, null, animation.duration, animation.width, animation.height), null, false, false);
     sendMessage(chatId, topicId, replyTo, options, inputMessageContent);
   }
 
   public void sendMessage (long chatId, @Nullable TdApi.MessageTopic topicId, @Nullable TdApi.InputMessageReplyTo replyTo, TdApi.MessageSendOptions options, TdApi.Audio audio) {
-    TdApi.InputMessageContent inputMessageContent = new TdApi.InputMessageAudio(new TdApi.InputFileId(audio.audio.id), null, audio.duration, audio.title, audio.performer, null);
+    TdApi.InputMessageContent inputMessageContent = new TdApi.InputMessageAudio(new TdApi.InputAudio(new TdApi.InputFileId(audio.audio.id), null, audio.duration, audio.title, audio.performer), null);
     sendMessage(chatId, topicId, replyTo, options, inputMessageContent);
   }
 
   public void sendMessage (long chatId, @Nullable TdApi.MessageTopic topicId, @Nullable TdApi.InputMessageReplyTo replyTo, TdApi.MessageSendOptions options, TdApi.Sticker sticker, @Nullable String emoji) {
-    TdApi.InputMessageContent inputMessageContent = new TdApi.InputMessageSticker(new TdApi.InputFileId(sticker.sticker.id), null, 0, 0, emoji);
+    TdApi.InputMessageContent inputMessageContent = new TdApi.InputMessageSticker(new TdApi.InputSticker(new TdApi.InputFileId(sticker.sticker.id), null, 0, 0), emoji);
     sendMessage(chatId, topicId, replyTo, options, inputMessageContent);
   }
 
@@ -4791,7 +4839,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
       case TdApi.MessageAnimation.CONSTRUCTOR:
         return !photoVideoOnly;
       default:
-        Td.assertMessageContent_baa076bf();
+        Td.assertMessageContent_37851fea();
         break;
     }
 
@@ -4829,10 +4877,10 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
       });
     };
     if (customEmojiId != 0) {
-      emoji().findOrRequest(customEmojiId, entry -> {
+      emoji().findOrRequest(customEmojiId, (entry, inPlace) -> {
         if (entry != null && !entry.isNotFound()) {
           TdApi.Sticker customEmojiSticker = entry.value;
-          TdApi.MessageAnimatedEmoji animatedEmoji = new TdApi.MessageAnimatedEmoji(new TdApi.AnimatedEmoji(customEmojiSticker, customEmojiSticker.width, customEmojiSticker.height, 0, null), content.text.text);
+          TdApi.MessageAnimatedEmoji animatedEmoji = new TdApi.MessageAnimatedEmoji(new TdApi.AnimatedEmoji(customEmojiSticker, customEmojiSticker.width, customEmojiSticker.height, 0, null, false), content.text.text);
           performEdit(chatId, messageId, animatedEmoji, new TdApi.EditMessageText(chatId, messageId, null, content), pendingMessageTexts);
         } else {
           animatedEmojiFallback.run();
@@ -4875,7 +4923,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
         case TdApi.MessageAnimatedEmoji.CONSTRUCTOR:
           return Td.textOrCaption(messageText);
       }
-      Td.assertMessageContent_baa076bf();
+      Td.assertMessageContent_37851fea();
       throw Td.unsupported(messageText);
     }
     MessageEditMediaPending pendingEditMedia = getPendingMessageMedia(chatId, messageId);
@@ -5009,6 +5057,16 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
       return false;
     return supergroupId == 1084287520 || supergroupId == 1266791237 ||
       supergroupId == 1492016544 || supergroupId == 1227585106 || supergroupId == 1116030833;
+  }
+
+  public boolean isDeveloper () {
+    if (BuildConfig.DEBUG) {
+      return true;
+    }
+    long myUserId = myUserId();
+    return
+      myUserId == TGX_CREATOR_USER_ID ||
+      myUserId == TDLIB_CREATOR_USER_ID;
   }
 
   public void getTesterLevel (@NonNull RunnableInt callback) {
@@ -5756,11 +5814,11 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
   }
 
   private boolean setLanguagePackIdImpl (@NonNull String languagePackId, boolean dispatch) {
-    if (!StringUtils.equalsOrBothEmpty(languagePackId, languagePackId)) {
+    if (!StringUtils.equalsOrBothEmpty(this.languagePackId, languagePackId)) {
       this.languagePackId = languagePackId;
+      this.countries = null; // Reset locale-specific names.
       if (dispatch) {
         updateLanguageParameters(client(), false);
-        this.countries = null; // Reset locale-specific names.
       }
       return true;
     }
@@ -5973,18 +6031,18 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
       if (deviceToken != null && (state == TdlibManager.TokenState.NONE || state == TdlibManager.TokenState.INITIALIZING)) {
         state = TdlibManager.TokenState.OK;
       }
-      String tokenProvider = TdlibNotificationUtils.getDeviceTokenRetriever().name;
+      String tokenProvider = DeviceTokenRetrieverInstance.get().name;
       String error = context().getTokenError();
       switch (state) {
         case TdlibManager.TokenState.ERROR: {
-          params.put("device_token", tokenProvider.toUpperCase() + "_ERROR");
+          params.put("device_token", tokenProvider.toUpperCase(Locale.ROOT) + "_ERROR");
           if (!StringUtils.isEmpty(error)) {
             params.put(tokenProvider + "_error", error);
           }
           break;
         }
         case TdlibManager.TokenState.INITIALIZING: {
-          params.put("device_token", tokenProvider.toUpperCase() + "_INITIALIZING");
+          params.put("device_token", tokenProvider.toUpperCase(Locale.ROOT) + "_INITIALIZING");
           break;
         }
         case TdlibManager.TokenState.OK: {
@@ -6019,7 +6077,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
       }
     }
     final long timeZoneOffset = timeZoneOffset();
-    final Context context = UI.getAppContext();
+    final Context context = AppContext.get();
     params.put("package_id", context.getPackageName());
     String installerName = AppInstallationUtil.getInstallerPackageName(context);
     if (!StringUtils.isEmpty(installerName)) {
@@ -6115,7 +6173,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
       updateNotificationParameters(client);
       client.send(new TdApi.SetOption("storage_max_files_size", new TdApi.OptionValueInteger(Integer.MAX_VALUE)), okHandler);
       client.send(new TdApi.SetOption("ignore_default_disable_notification", new TdApi.OptionValueBoolean(true)), okHandler);
-      client.send(new TdApi.SetOption("ignore_platform_restrictions", new TdApi.OptionValueBoolean(AppInstallationUtil.isAppSideLoaded(UI.getAppContext()))), okHandler);
+      client.send(new TdApi.SetOption("ignore_platform_restrictions", new TdApi.OptionValueBoolean(AppInstallationUtil.isAppSideLoaded(AppContext.get()))), okHandler);
       client.send(new TdApi.SetOption("process_pinned_messages_as_mentions", new TdApi.OptionValueBoolean(true)), okHandler);
     }
     checkConnectionParams(client, true);
@@ -6561,7 +6619,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
 
   public void sync (long pushId, @Nullable Runnable after, boolean needNotifications, boolean needNetworkRequest) {
     TDLib.Tag.notifications(pushId, accountId, "Performing sync needNotification: %b, needNetworkRequest: %b, hasAfter: %b. Awaiting connection. Connection state: %d, status: %d", needNotifications, needNetworkRequest, after != null, connectionState, authorizationStatus());
-    incrementReferenceCount(REFERENCE_TYPE_SYNC);
+    incrementReferenceCount(REFERENCE_TYPE_SYNC, JOB_ID_SYNC);
     Runnable onDone = () -> {
       if (after != null) {
         if (needNotifications) {
@@ -6577,7 +6635,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
       } else {
         TDLib.Tag.notifications(pushId, accountId, "Sync task finished, but there's no callback.");
       }
-      decrementReferenceCount(REFERENCE_TYPE_SYNC);
+      decrementReferenceCount(REFERENCE_TYPE_SYNC, JOB_ID_SYNC);
     };
     if (Config.NEED_NETWORK_SYNC_REQUEST || needNetworkRequest) {
       awaitConnection(() -> {
@@ -6739,12 +6797,9 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     return options.pinnedArchivedChatCountMax;
   }
 
-  public double emojiesAnimatedZoom () {
-    return options.emojiesAnimatedZoom;
-  }
-
   public boolean youtubePipEnabled () {
-    return !options.youtubePipDisabled || AppInstallationUtil.isAppSideLoaded(UI.getAppContext());
+    if (!options.youtubePipDisabled) return true;
+    return AppInstallationUtil.isAppSideLoaded(AppContext.get());
   }
 
   public List<RtcServer> rtcServers () {
@@ -6882,8 +6937,12 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     return options.animationSearchBotUsername;
   }
 
+  private static final String VENUE_SEARCH_BOT_USERNAME_FALLBACK = "foursquare";
+
   public String getVenueSearchBotUsername () {
-    return options.venueSearchBotUsername;
+    String username = options.venueSearchBotUsername;
+    return StringUtils.isEmpty(username) && !isDebugInstance() ?
+      VENUE_SEARCH_BOT_USERNAME_FALLBACK : username;
   }
 
   public String getPhotoSearchBotUsername () {
@@ -6957,7 +7016,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     if (uri == null) {
       return false;
     }
-    host = uri.getHost().toLowerCase();
+    host = uri.getHost().toLowerCase(Locale.ROOT);
     for (String knownHost : TdConstants.TELEGRAM_HOSTS) {
       if (StringUtils.equalsOrBothEmpty(host, knownHost) || (allowSubdomains && host.endsWith("." + knownHost))) {
         return true;
@@ -6974,7 +7033,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     if (uri == null) {
       return false;
     }
-    host = uri.getHost().toLowerCase();
+    host = uri.getHost().toLowerCase(Locale.ROOT);
     if (!StringUtils.isEmpty(options.tMeUrl)) {
       String tMeHost = StringUtils.urlWithoutProtocol(options.tMeUrl);
       if (StringUtils.equalsOrBothEmpty(host, tMeHost) || host.endsWith("." + tMeHost)) {
@@ -7006,7 +7065,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
   }
 
   public boolean allowQrLoginCamera () {
-    return (options.qrLoginCamera && Config.QR_AVAILABLE);
+    return Config.QR_AVAILABLE;
   }
 
   public long callPacketTimeoutMs () {
@@ -7209,7 +7268,6 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
         chatList.clear();
       }
     }
-    forumTopicInfos.clear();
   }
 
   @TdlibThread
@@ -7460,13 +7518,17 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     }
     if (delta > 0) {
       for (int i = 0; i < delta; i++) {
-        incrementReferenceCount(REFERENCE_TYPE_MESSAGE);
+        incrementReferenceCount(REFERENCE_TYPE_MESSAGE, JOB_ID_MESSAGE);
       }
     } else if (delta < 0) {
       for (int i = 0; i < -delta; i++) {
-        decrementReferenceCount(REFERENCE_TYPE_MESSAGE);
+        decrementReferenceCount(REFERENCE_TYPE_MESSAGE, JOB_ID_MESSAGE);
       }
     }
+  }
+
+  private void updatePendingMessage (TdApi.UpdatePendingMessage update) {
+
   }
 
   private void updateNewMessage (TdApi.UpdateNewMessage update, boolean isUpdate) {
@@ -7489,6 +7551,10 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     if (update.message.content.getConstructor() == TdApi.MessageCall.CONSTRUCTOR) {
       updateSuitableCallLogInformation(update.message.chatId, update.message.isOutgoing, update.message);
     }
+  }
+
+  private void updateChatWelcomeMessages (TdApi.UpdateChatWelcomeMessages update) {
+    // TODO?
   }
 
   private void updateMessageSendSucceeded (TdApi.UpdateMessageSendSucceeded update) {
@@ -7532,26 +7598,28 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
   }
 
   @TdlibThread
-  private void updateMessageContent (TdApi.UpdateMessageContent update) {
-    final TdApi.Chat chat;
-    synchronized (dataLock) {
-      chat = chats.get(update.chatId);
-      if (TdlibUtils.assertChat(update.chatId, chat, update)) {
-        return;
-      }
-    }
+  private void updateMessageEphemeralContent (TdApi.UpdateMessageEphemeralContent update) {
+    listeners.updateMessageEphemeralContent(update);
+    context.global().notifyUpdateEphemeralMessageContent(this, update);
+  }
 
+  @TdlibThread
+  private void updateMessageContent (TdApi.UpdateMessageContent update) {
     listeners.updateMessageContent(update);
     context.global().notifyUpdateMessageContent(this, update);
 
     switch (update.newContent.getConstructor()) {
-      case TdApi.MessageLocation.CONSTRUCTOR: {
-        cache().updateLiveLocation(update.chatId, update.messageId, (TdApi.MessageLocation) update.newContent);
+      case TdApi.MessageLiveLocation.CONSTRUCTOR: {
+        cache().updateLiveLocation(update.chatId, update.messageId, (TdApi.MessageLiveLocation) update.newContent);
         break;
       }
       case TdApi.MessagePoll.CONSTRUCTOR: {
         TdApi.Poll poll = ((TdApi.MessagePoll) update.newContent).poll;
         listeners().updatePoll(poll);
+        break;
+      }
+      default: {
+        Td.assertMessageContent_37851fea();
         break;
       }
     }
@@ -8157,20 +8225,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
 
     listeners.updateChatTitle(update, chat, chatLists);
 
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      long myUserId = myUserId();
-      if (myUserId != 0) {
-        try {
-          TdlibNotificationChannelGroup.updateChat(this, myUserId, chat);
-        } catch (TdlibNotificationChannelGroup.ChannelCreationFailureException e) {
-          TDLib.Tag.notifications("Unable to update notification channel title for chat %d:\n%s",
-            update.chatId,
-            Log.toString(e)
-          );
-          settings().trackNotificationChannelProblem(e, chat.id);
-        }
-      }
-    }
+    notifications().updateChatChannel(chat.id);
   }
 
   @TdlibThread
@@ -8225,6 +8280,19 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     }
 
     listeners.updateChatHasScheduledMessages(update);
+  }
+
+  @TdlibThread
+  private void updateChatHasWelcomeMessages (TdApi.UpdateChatHasWelcomeMessages update) {
+    synchronized (dataLock) {
+      final TdApi.Chat chat = chats.get(update.chatId);
+      if (TdlibUtils.assertChat(update.chatId, chat, update)) {
+        return;
+      }
+      chat.hasWelcomeMessages = update.hasWelcomeMessages;
+    }
+
+    listeners.updateChatHasWelcomeMessages(update);
   }
 
   @TdlibThread
@@ -8357,15 +8425,13 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
 
   @TdlibThread
   private void updateForumTopicInfo (TdApi.UpdateForumTopicInfo update) {
-    String cacheKey = update.info.chatId + "_" + update.info.forumTopicId;
-    synchronized (dataLock) {
-      forumTopicInfos.put(cacheKey, update.info);
-    }
+    topics.updateForumTopicInfo(update);
     listeners.updateForumTopicInfo(update);
   }
 
   @TdlibThread
   private void updateForumTopic (TdApi.UpdateForumTopic update) {
+    topics.updateForumTopic(update);
     listeners.updateForumTopic(update);
   }
 
@@ -8871,9 +8937,8 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     if (update.file.local.isDownloadingActive || update.file.remote.isUploadingActive) {
       files().onFileProgress(update);
 
-      int fileId = update.file.id;
       if (!ImageLoader.instance().onProgress(this, update.file)) {
-        if (!GifBridge.instance().onProgress(this, fileId, TD.getFileProgress(update.file))) {
+        if (!GifBridge.instance().onProgress(this, update.file, TD.getFileProgress(update.file))) {
           // Nothing?
         }
       }
@@ -9131,13 +9196,13 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
         if (str.length() > 0) str += " ";
         str += e.getMessage();
       }
-      return str.toUpperCase().replaceAll(" ", "_");
+      return str.toUpperCase(Locale.ROOT).replaceAll(" ", "_");
     }
 
     public static String formatReCaptchaMessage (Exception e) {
       if (e == null) return "NULL";
       if (e.getMessage() == null) return "MSG_NULL";
-      return e.getMessage().replaceAll(" ", "_").toUpperCase();
+      return e.getMessage().replaceAll(" ", "_").toUpperCase(Locale.ROOT);
     }
   }
 
@@ -9159,7 +9224,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     }
     long projectId = 0;
     try {
-      FirebaseOptions options = FirebaseOptions.fromResource(UI.getAppContext());
+      FirebaseOptions options = FirebaseOptions.fromResource(AppContext.get());
       String projectIdRaw = options != null ? options.getGcmSenderId() : "";
       if (!StringUtils.isEmpty(projectIdRaw)) {
         projectId = Long.parseLong(projectIdRaw);
@@ -9175,7 +9240,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
         .setNonce(nonce)
         .setCloudProjectNumber(projectId)
         .build();
-      IntegrityManager integrityManager = IntegrityManagerFactory.create(UI.getAppContext());
+      IntegrityManager integrityManager = IntegrityManagerFactory.create(AppContext.get());
       Task<IntegrityTokenResponse> integrityTokenResponse = integrityManager.requestIntegrityToken(request);
       integrityTokenResponse
         .addOnSuccessListener(r -> {
@@ -9240,8 +9305,8 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
 
   @TdlibThread
   private void updateApplicationVerificationRequired (TdApi.UpdateApplicationVerificationRequired update) {
-    incrementJobReferenceCount();
-    Runnable after = this::decrementJobReferenceCount;
+    incrementJobReferenceCount(JOB_ID_VERIFICATION);
+    Runnable after = () -> this.decrementJobReferenceCount(JOB_ID_VERIFICATION);
     requestPlayIntegrity(update.verificationId, update.nonce, data ->
       send(new TdApi.SetApplicationVerificationToken(update.verificationId, data), typedOkHandler(after))
     );
@@ -9249,8 +9314,8 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
 
   @TdlibThread
   private void updateApplicationRecaptchaVerificationRequired (TdApi.UpdateApplicationRecaptchaVerificationRequired update) {
-    incrementJobReferenceCount();
-    Runnable after = this::decrementJobReferenceCount;
+    incrementJobReferenceCount(JOB_ID_RECAPTCHA);
+    Runnable after = () -> this.decrementJobReferenceCount(JOB_ID_RECAPTCHA);
     requestRecaptcha(update.verificationId, update.action, update.recaptchaKeyId, data ->
       send(new TdApi.SetApplicationVerificationToken(update.verificationId, data), typedOkHandler(after))
     );
@@ -9277,6 +9342,23 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     }
     listeners().updateSuggestedActions(update);
     context().global().notifyResolvableProblemAvailabilityMightHaveChanged();
+  }
+
+  private TdApi.WebBrowserSettings webBrowserSettings;
+
+  @Nullable
+  public TdApi.WebBrowserSettings webBrowserSettings () {
+    synchronized (dataLock) {
+      return webBrowserSettings;
+    }
+  }
+
+  @TdlibThread
+  private void updateWebBrowserSettings (TdApi.UpdateWebBrowserSettings update) {
+    synchronized (dataLock) {
+      this.webBrowserSettings = update.settings;
+    }
+    listeners().updateWebBrowserSettings(update);
   }
 
   @TdlibThread
@@ -9334,6 +9416,11 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     listeners.updateChatBackground(update);
   }
 
+  @TdlibThread
+  private void updateChatJoinResult (TdApi.UpdateChatJoinResult update) {
+    // TODO
+  }
+
   private <T extends TdApi.Update> void updateChat (T update, long chatId, RunnableData<TdApi.Chat> chatModifier, RunnableData<T> updateDispatcher) {
     final TdApi.Chat chat;
     synchronized (dataLock) {
@@ -9381,8 +9468,8 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
   }
   
   @TdlibThread
-  private void updateTonRevenueStatus (TdApi.UpdateTonRevenueStatus update) {
-    listeners.updateTonRevenueStatus(update);
+  private void updateGramRevenueStatus (TdApi.UpdateGramRevenueStatus update) {
+    listeners.updateGramRevenueStatus(update);
   }
 
   @AnyThread
@@ -9495,8 +9582,8 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
   }
 
   @TdlibThread
-  private void updateOwnedTonCount (TdApi.UpdateOwnedTonCount update) {
-    // TODO(ton)
+  private void updateOwnedGramCount (TdApi.UpdateOwnedGramCount update) {
+    // TODO(gram)
   }
 
   @TdlibThread
@@ -9776,9 +9863,19 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
         onUpdateSavedNotificationSounds((TdApi.UpdateSavedNotificationSounds) update);
         break;
 
+      // Pending messages
+      case TdApi.UpdatePendingMessage.CONSTRUCTOR: {
+        updatePendingMessage((TdApi.UpdatePendingMessage) update);
+        break;
+      }
+
       // Messages
       case TdApi.UpdateNewMessage.CONSTRUCTOR: {
         updateNewMessage((TdApi.UpdateNewMessage) update, true);
+        break;
+      }
+      case TdApi.UpdateChatWelcomeMessages.CONSTRUCTOR: {
+        updateChatWelcomeMessages((TdApi.UpdateChatWelcomeMessages) update);
         break;
       }
       case TdApi.UpdateMessageSendSucceeded.CONSTRUCTOR: {
@@ -9799,6 +9896,10 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
       }
       case TdApi.UpdateMessageContent.CONSTRUCTOR: {
         updateMessageContent((TdApi.UpdateMessageContent) update);
+        break;
+      }
+      case TdApi.UpdateMessageEphemeralContent.CONSTRUCTOR: {
+        updateMessageEphemeralContent((TdApi.UpdateMessageEphemeralContent) update);
         break;
       }
       case TdApi.UpdateMessageEdited.CONSTRUCTOR: {
@@ -10045,6 +10146,10 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
         updateChatHasScheduledMessages((TdApi.UpdateChatHasScheduledMessages) update);
         break;
       }
+      case TdApi.UpdateChatHasWelcomeMessages.CONSTRUCTOR: {
+        updateChatHasWelcomeMessages((TdApi.UpdateChatHasWelcomeMessages) update);
+        break;
+      }
       case TdApi.UpdateChatHasProtectedContent.CONSTRUCTOR: {
         updateChatHasProtectedContent((TdApi.UpdateChatHasProtectedContent) update);
         break;
@@ -10071,6 +10176,10 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
       }
       case TdApi.UpdateChatAction.CONSTRUCTOR: {
         updateChatUserAction((TdApi.UpdateChatAction) update);
+        break;
+      }
+      case TdApi.UpdateStopMessageDraft.CONSTRUCTOR: {
+        // TODO?
         break;
       }
 
@@ -10169,6 +10278,16 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
         break;
       }
 
+      // Communities
+      case TdApi.UpdateCommunity.CONSTRUCTOR: {
+        cache.onUpdateCommunity((TdApi.UpdateCommunity) update);
+        break;
+      }
+      case TdApi.UpdateCommunityFullInfo.CONSTRUCTOR: {
+        cache.onUpdateCommunityFull((TdApi.UpdateCommunityFullInfo) update);
+        break;
+      }
+
       // Groups
       case TdApi.UpdateBasicGroup.CONSTRUCTOR: {
         cache.onUpdateBasicGroup((TdApi.UpdateBasicGroup) update);
@@ -10256,8 +10375,8 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
         updateOwnedStarCount((TdApi.UpdateOwnedStarCount) update);
         break;
       }
-      case TdApi.UpdateOwnedTonCount.CONSTRUCTOR: {
-        updateOwnedTonCount((TdApi.UpdateOwnedTonCount) update);
+      case TdApi.UpdateOwnedGramCount.CONSTRUCTOR: {
+        updateOwnedGramCount((TdApi.UpdateOwnedGramCount) update);
         break;
       }
       case TdApi.UpdateSpeechRecognitionTrial.CONSTRUCTOR: {
@@ -10368,6 +10487,10 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
         updateSuggestedActions((TdApi.UpdateSuggestedActions) update);
         break;
       }
+      case TdApi.UpdateWebBrowserSettings.CONSTRUCTOR: {
+        updateWebBrowserSettings((TdApi.UpdateWebBrowserSettings) update);
+        break;
+      }
       case TdApi.UpdateSpeedLimitNotification.CONSTRUCTOR: {
         updateSpeedLimitNotification((TdApi.UpdateSpeedLimitNotification) update);
         break;
@@ -10382,6 +10505,10 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
       }
       case TdApi.UpdateChatBackground.CONSTRUCTOR: {
         updateChatBackground((TdApi.UpdateChatBackground) update);
+        break;
+      }
+      case TdApi.UpdateChatJoinResult.CONSTRUCTOR: {
+        updateChatJoinResult((TdApi.UpdateChatJoinResult) update);
         break;
       }
       case TdApi.UpdateChatAccentColors.CONSTRUCTOR: {
@@ -10400,8 +10527,8 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
         updateStarRevenueStatus((TdApi.UpdateStarRevenueStatus) update);
         break;
       }
-      case TdApi.UpdateTonRevenueStatus.CONSTRUCTOR: {
-        updateTonRevenueStatus((TdApi.UpdateTonRevenueStatus) update);
+      case TdApi.UpdateGramRevenueStatus.CONSTRUCTOR: {
+        updateGramRevenueStatus((TdApi.UpdateGramRevenueStatus) update);
         break;
       }
 
@@ -10415,14 +10542,21 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
         break;
       }
 
-
-      case TdApi.UpdatePendingTextMessage.CONSTRUCTOR:
       case TdApi.UpdateLiveStoryTopDonors.CONSTRUCTOR:
       case TdApi.UpdateGiftAuctionState.CONSTRUCTOR:
       case TdApi.UpdateActiveGiftAuctions.CONSTRUCTOR:
       case TdApi.UpdateStakeDiceState.CONSTRUCTOR:
       case TdApi.UpdateNewOauthRequest.CONSTRUCTOR:
       case TdApi.UpdateTextCompositionStyles.CONSTRUCTOR:
+      case TdApi.UpdateAllowedBotUsernamePremiumSuffixes.CONSTRUCTOR:
+      case TdApi.UpdateTonWalletGaslessTransfersInfo.CONSTRUCTOR:
+      case TdApi.UpdateTonWalletState.CONSTRUCTOR:
+      case TdApi.UpdateTonWalletTonConnectSession.CONSTRUCTOR:
+      case TdApi.UpdateTonWalletTonConnectSessionDisconnectRequired.CONSTRUCTOR:
+      case TdApi.UpdateWebProxyCarrierOpened.CONSTRUCTOR:
+      case TdApi.UpdateWebProxyCarrierData.CONSTRUCTOR:
+      case TdApi.UpdateWebProxyCarrierClosed.CONSTRUCTOR:
+      case TdApi.UpdateSpeechRecognitionInFile.CONSTRUCTOR:
         break;
 
       // for bots only.
@@ -10448,12 +10582,16 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
       case TdApi.UpdateBusinessMessagesDeleted.CONSTRUCTOR:
       case TdApi.UpdateNewBusinessCallbackQuery.CONSTRUCTOR:
       case TdApi.UpdateNewGuestQuery.CONSTRUCTOR:
-      case TdApi.UpdatePaidMediaPurchased.CONSTRUCTOR: {
+      case TdApi.UpdatePaidMediaPurchased.CONSTRUCTOR:
+      case TdApi.UpdateUserSubscription.CONSTRUCTOR:
+      case TdApi.UpdateNewWidgetQuery.CONSTRUCTOR:
+      case TdApi.UpdateNewInlineWidgetQuery.CONSTRUCTOR:
+      case TdApi.UpdateNewWidgetCopyQuery.CONSTRUCTOR: {
         // Must never come from TDLib. If it does, there's a bug on TDLib side.
         throw Td.unsupported(update);
       }
       default: {
-        Td.assertUpdate_ad02591();
+        Td.assertUpdate_2f0de2f1();
         throw Td.unsupported(update);
       }
     }
@@ -10527,7 +10665,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
       return;
     myEmojiStatusId = newEmojiStatusId;
     if (newEmojiStatusId != 0) {
-      emoji().findOrRequest(newEmojiStatusId, entry -> {
+      emoji().findOrRequest(newEmojiStatusId, (entry, inPlace) -> {
         if (!entry.isNotFound() && newEmojiStatusId == myEmojiStatusId) {
           account().storeUserEmojiStatusMetadata(newEmojiStatusId, entry.value);
           client().send(new TdApi.DownloadFile(entry.value.sticker.id, TdlibFilesManager.PRIORITY_SELF_EMOJI_STATUS, 0, 0, true), emojiStatusHandler(entry, false));
@@ -10592,11 +10730,11 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
   // Events
 
   private void onJobAdded (boolean isAboutToExecute) {
-    incrementReferenceCount(isAboutToExecute ? REFERENCE_TYPE_TASK_EXECUTION : REFERENCE_TYPE_TASK);
+    incrementReferenceCount(isAboutToExecute ? REFERENCE_TYPE_TASK_EXECUTION : REFERENCE_TYPE_TASK, JOB_ID_JOB);
   }
 
   private void onJobRemoved (boolean justFinishedExecution) {
-    decrementReferenceCount(justFinishedExecution ? REFERENCE_TYPE_TASK_EXECUTION : REFERENCE_TYPE_TASK);
+    decrementReferenceCount(justFinishedExecution ? REFERENCE_TYPE_TASK_EXECUTION : REFERENCE_TYPE_TASK, JOB_ID_JOB);
   }
 
   private final ConditionalExecutor
@@ -10634,7 +10772,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     connectionListeners = new ConditionalExecutor(() -> authorizationStatus() != Status.UNKNOWN && connectionState == ConnectionState.CONNECTED).onAddRemove(this::onJobAdded, this::onJobRemoved), // Executed once connected
     notificationInitListeners = new ConditionalExecutor(() -> {
       final int status = authorizationStatus();
-      return status == Status.UNAUTHORIZED || (status == Status.READY && haveInitializedNotifications);
+      return status == Status.UNAUTHORIZED || (status == Status.READY && (haveInitializedNotifications || isServiceInstance() || Config.FORCE_DISABLE_NOTIFICATIONS));
     }).onAddRemove(this::onJobAdded, this::onJobRemoved),
     notificationListeners = new ConditionalExecutor(() -> !havePendingNotifications).onAddRemove(this::onJobAdded, this::onJobRemoved),
     notificationConsistencyListeners = new ConditionalExecutor(() -> false),
@@ -10788,7 +10926,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     }
     final String hashtag;
     if (!BuildConfig.LATEST_FLAVOR) {
-      hashtag = abiFlavor + StringUtils.ucfirst(BuildConfig.FLAVOR_SDK);
+      hashtag = abiFlavor + StringUtils.ucfirst(BuildConfig.FLAVOR);
     } else {
       hashtag = abiFlavor;
     }
@@ -11034,6 +11172,10 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
       return ChatId.isBasicGroup(chatId) && canUpgradeChat(chatId);
     }
     return false;
+  }
+
+  public void clearCallsHistory (boolean revoke, @Nullable Runnable after) {
+    send(new TdApi.DeleteAllCallMessages(revoke), typedOkHandler(after));
   }
 
   public boolean isBroadcastGroup (long chatId) {
@@ -11380,11 +11522,15 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
         case TdApi.MessageVoiceNote.CONSTRUCTOR:
         case TdApi.MessageExpiredVoiceNote.CONSTRUCTOR:
           return getDefaultRestrictionText(chat, RightId.SEND_VOICE_NOTES);
+        case TdApi.MessageWidget.CONSTRUCTOR:
+          return getDefaultRestrictionText(chat, RightId.SEND_OTHER_MESSAGES);
         // RightId.SEND_BASIC_MESSAGES
         case TdApi.MessageText.CONSTRUCTOR:
+        case TdApi.MessageRichMessage.CONSTRUCTOR:
         case TdApi.MessageAnimatedEmoji.CONSTRUCTOR:
         case TdApi.MessageVenue.CONSTRUCTOR:
         case TdApi.MessageLocation.CONSTRUCTOR:
+        case TdApi.MessageLiveLocation.CONSTRUCTOR:
         case TdApi.MessageProximityAlertTriggered.CONSTRUCTOR:
         case TdApi.MessageContact.CONSTRUCTOR:
         case TdApi.MessageInvoice.CONSTRUCTOR:
@@ -11408,6 +11554,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
         case TdApi.MessageChatDeleteMember.CONSTRUCTOR:
         case TdApi.MessageChatDeletePhoto.CONSTRUCTOR:
         case TdApi.MessageChatJoinByLink.CONSTRUCTOR:
+        case TdApi.MessageChatJoinFromCommunity.CONSTRUCTOR:
         case TdApi.MessageChatJoinByRequest.CONSTRUCTOR:
         case TdApi.MessageChatSetMessageAutoDeleteTime.CONSTRUCTOR:
         case TdApi.MessageChatSetTheme.CONSTRUCTOR:
@@ -11423,7 +11570,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
         case TdApi.MessageForumTopicIsHiddenToggled.CONSTRUCTOR:
         case TdApi.MessageGiftedPremium.CONSTRUCTOR:
         case TdApi.MessageGiftedStars.CONSTRUCTOR:
-        case TdApi.MessageGiftedTon.CONSTRUCTOR:
+        case TdApi.MessageGiftedGrams.CONSTRUCTOR:
         case TdApi.MessageGift.CONSTRUCTOR:
         case TdApi.MessageUpgradedGift.CONSTRUCTOR:
         case TdApi.MessageUpgradedGiftPurchaseOffer.CONSTRUCTOR:
@@ -11469,11 +11616,16 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
         case TdApi.MessageManagedBotCreated.CONSTRUCTOR:
         case TdApi.MessagePollOptionAdded.CONSTRUCTOR:
         case TdApi.MessagePollOptionDeleted.CONSTRUCTOR:
+        case TdApi.MessageChatAddedToCommunity.CONSTRUCTOR:
+        case TdApi.MessageChatRemovedFromCommunity.CONSTRUCTOR:
+        case TdApi.MessageTonConnectRequest.CONSTRUCTOR:
+        case TdApi.MessageTonWalletTransfer.CONSTRUCTOR:
+        case TdApi.MessageUnpaidMessagesAllowedByLink.CONSTRUCTOR:
           // None of these messages ever passed to this method,
           // assuming we want to check RightId.SEND_BASIC_MESSAGES
           return getBasicMessageRestrictionText(chat);
         default:
-          Td.assertMessageContent_baa076bf();
+          Td.assertMessageContent_37851fea();
           throw Td.unsupported(message.content);
       }
     }
@@ -11507,13 +11659,17 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
           getDiceRestrictionText(chat, ((TdApi.InputMessageDice) content).emoji);
         case TdApi.InputMessageGame.CONSTRUCTOR ->
           getGameRestrictionText(chat);
+        case TdApi.InputMessageWidget.CONSTRUCTOR, TdApi.InputMessageSharedWidget.CONSTRUCTOR ->
+          getDefaultRestrictionText(chat, RightId.SEND_OTHER_MESSAGES);
 
         // RightId.SEND_BASIC_MESSAGES
         // TODO tdlib.getMessageLocally?
         case TdApi.InputMessageForwarded.CONSTRUCTOR,
              TdApi.InputMessageInvoice.CONSTRUCTOR,
              TdApi.InputMessageLocation.CONSTRUCTOR,
+             TdApi.InputMessageLiveLocation.CONSTRUCTOR,
              TdApi.InputMessageText.CONSTRUCTOR,
+             TdApi.InputMessageRichMessage.CONSTRUCTOR,
              TdApi.InputMessageVenue.CONSTRUCTOR,
              TdApi.InputMessageContact.CONSTRUCTOR,
              TdApi.InputMessageStory.CONSTRUCTOR,
@@ -11521,7 +11677,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
              TdApi.InputMessageStakeDice.CONSTRUCTOR ->
           getBasicMessageRestrictionText(chat);
         default -> {
-          Td.assertInputMessageContent_eb9f33ef();
+          Td.assertInputMessageContent_758b3691();
           throw Td.unsupported(content);
         }
       };
@@ -11893,7 +12049,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
         return true;
       }
       default: {
-        Td.assertSuggestedAction_a78df4c9();
+        Td.assertSuggestedAction_17e8d183();
         break;
       }
     }
@@ -11956,7 +12112,8 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     ResolvableProblem.CHECK_PASSWORD,
     ResolvableProblem.CHECK_PHONE_NUMBER,
     ResolvableProblem.SET_BIRTHDATE,
-    ResolvableProblem.SET_LOGIN_EMAIL
+    ResolvableProblem.SET_LOGIN_EMAIL,
+    ResolvableProblem.CALLS
   })
   public @interface ResolvableProblem {
     int
@@ -11966,19 +12123,25 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
       CHECK_PASSWORD = 3,
       CHECK_PHONE_NUMBER = 4,
       SET_BIRTHDATE = 5,
-      SET_LOGIN_EMAIL = 6;
+      SET_LOGIN_EMAIL = 6,
+      CALLS = 7;
   }
 
   @ResolvableProblem
   public int findResolvableProblem () {
     final boolean haveNotificationsProblem = notifications().hasLocalNotificationProblem();
+    final boolean haveCallsProblem = CallProblems.get(this) != CallProblems.Type.NONE &&
+      !notifications().areNotificationsBlockedGlobally();
     final TdApi.SuggestedAction singleAction = singleSettingsSuggestion();
     final boolean haveSuggestions = singleAction != null || haveAnySettingsSuggestions();
-    final int totalCount = (singleAction != null ? 1 : haveSuggestions ? 2 : 0) + (haveNotificationsProblem ? 1 : 0);
+    final int totalCount = (singleAction != null ? 1 : haveSuggestions ? 2 : 0) +
+      (haveNotificationsProblem ? 1 : 0) + (haveCallsProblem ? 1 : 0);
     if (totalCount > 1) {
       return ResolvableProblem.MIXED;
     } else if (haveNotificationsProblem) {
       return ResolvableProblem.NOTIFICATIONS;
+    } else if (haveCallsProblem) {
+      return ResolvableProblem.CALLS;
     } else if (singleAction != null) {
       switch (singleAction.getConstructor()) {
         case TdApi.SuggestedActionCheckPassword.CONSTRUCTOR:
@@ -11990,7 +12153,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
         case TdApi.SuggestedActionSetLoginEmailAddress.CONSTRUCTOR:
           return ResolvableProblem.SET_LOGIN_EMAIL;
         default:
-          Td.assertSuggestedAction_a78df4c9();
+          Td.assertSuggestedAction_17e8d183();
           throw Td.unsupported(singleAction);
       }
     }

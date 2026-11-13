@@ -30,6 +30,7 @@ import androidx.annotation.IntDef;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.UiThread;
+import androidx.collection.SparseArrayCompat;
 
 import org.drinkless.tdlib.Client;
 import org.drinkless.tdlib.TdApi;
@@ -53,6 +54,7 @@ import org.thunderdog.challegram.player.TGPlayerController;
 import org.thunderdog.challegram.telegram.ChatFolderOptions;
 import org.thunderdog.challegram.telegram.ChatFolderStyle;
 import org.thunderdog.challegram.telegram.EmojiMediaType;
+import org.thunderdog.challegram.telegram.SessionSnapshot;
 import org.thunderdog.challegram.telegram.Tdlib;
 import org.thunderdog.challegram.telegram.TdlibAccount;
 import org.thunderdog.challegram.telegram.TdlibFilesManager;
@@ -573,6 +575,11 @@ public class Settings {
     }
 
     private boolean checkLogSetting (int flag) {
+      if (BuildConfig.TEST_HOOKS_ENABLED) {
+        if (flag == FLAG_TDLIB_OTHER_ENABLE_ANDROID_LOG) {
+          return true;
+        }
+      }
       return BitwiseUtils.hasFlag(getSettings(), flag);
     }
 
@@ -825,8 +832,19 @@ public class Settings {
 
   private final ScheduleHandler handler = new ScheduleHandler(this);
 
+  public File getDirectory () {
+    File pmcDir = new File(AppContext.get().getFilesDir(), "pmc");
+    return new File(pmcDir, "db");
+  }
+
   private Settings () {
-    File pmcDir = new File(UI.getAppContext().getFilesDir(), "pmc");
+    File pmcDir = new File(AppContext.get().getFilesDir(), "pmc");
+    boolean didNotExist = !pmcDir.exists();
+    if (Config.ENABLE_TEST_HOOKS && didNotExist) {
+      if (SessionSnapshot.restoreSnapshot()) {
+        didNotExist = false;
+      }
+    }
     boolean fatalError;
     try {
       fatalError = !FileUtils.createDirectory(pmcDir);
@@ -852,20 +870,26 @@ public class Settings {
       }
     });
     Log.load(pmc);
-    int pmcVersion = 0;
-    try {
-      pmcVersion = Math.max(0, pmc.tryGetInt(KEY_VERSION));
-    } catch (FileNotFoundException e) {
-      if (isFreshAppInstallation()) {
-        pmc.putInt(KEY_VERSION, pmcVersion);
-        pmcVersion = VERSION;
-      } else {
-        migratePrefsToPmc();
-      }
-    }
-    if (pmcVersion > VERSION) {
-      Log.e("Downgrading database version: %d -> %d", pmcVersion, VERSION);
+    int pmcVersion;
+    if (didNotExist) {
+      pmcVersion = VERSION;
       pmc.putInt(KEY_VERSION, VERSION);
+    } else {
+      pmcVersion = 0;
+      try {
+        pmcVersion = Math.max(0, pmc.tryGetInt(KEY_VERSION));
+      } catch (FileNotFoundException e) {
+        if (isFreshAppInstallation()) {
+          pmcVersion = VERSION;
+          pmc.putInt(KEY_VERSION, pmcVersion);
+        } else {
+          migratePrefsToPmc();
+        }
+      }
+      if (pmcVersion > VERSION) {
+        Log.e("Downgrading database version: %d -> %d", pmcVersion, VERSION);
+        pmc.putInt(KEY_VERSION, VERSION);
+      }
     }
     for (int version = pmcVersion + 1; version <= VERSION; version++) {
       SharedPreferences.Editor editor = pmc.edit();
@@ -2003,7 +2027,7 @@ public class Settings {
         break;
       }
       case VERSION_32: {
-        File zoomTables = new File(UI.getAppContext().getFilesDir(), "ZoomTables.data");
+        File zoomTables = new File(AppContext.get().getFilesDir(), "ZoomTables.data");
         if (zoomTables.exists() && !zoomTables.delete()) {
 
         }
@@ -2303,7 +2327,7 @@ public class Settings {
   private void migratePrefsToPmc () {
     // Main
 
-    SharedPreferences main = UI.getAppContext().getSharedPreferences(STORAGE_MAIN, Context.MODE_PRIVATE);
+    SharedPreferences main = AppContext.get().getSharedPreferences(STORAGE_MAIN, Context.MODE_PRIVATE);
     Log.load(main);
 
     final int settingsVersion = main.getInt(KEY_VERSION, 0);
@@ -2437,7 +2461,7 @@ public class Settings {
     SharedPreferences bots = null;
     File botsPrefs = U.sharedPreferencesFile(STORAGE_BOTS);
     if (botsPrefs != null) {
-      bots = UI.getAppContext().getSharedPreferences(STORAGE_BOTS, Context.MODE_PRIVATE);
+      bots = AppContext.get().getSharedPreferences(STORAGE_BOTS, Context.MODE_PRIVATE);
       editor = movePreferences(bots, pmc, editor, null);
     }
 
@@ -2446,13 +2470,13 @@ public class Settings {
     SharedPreferences keyboard = null;
     File keyboardPrefs = U.sharedPreferencesFile(STORAGE_KEYBOARD);
     if (keyboardPrefs != null) {
-      keyboard = UI.getAppContext().getSharedPreferences(STORAGE_KEYBOARD, Context.MODE_PRIVATE);
+      keyboard = AppContext.get().getSharedPreferences(STORAGE_KEYBOARD, Context.MODE_PRIVATE);
       editor = movePreferences(keyboard, pmc, editor, "keyboard_");
     }
 
     // Emoji
 
-    SharedPreferences emoji = UI.getAppContext().getSharedPreferences(STORAGE_EMOJI, Context.MODE_PRIVATE);
+    SharedPreferences emoji = AppContext.get().getSharedPreferences(STORAGE_EMOJI, Context.MODE_PRIVATE);
     Map<String, ?> allEmoji = emoji.getAll();
     if (allEmoji != null && !allEmoji.isEmpty()) {
       if (editor == null) {
@@ -2585,7 +2609,7 @@ public class Settings {
 
   @Deprecated
   public static File getProxyConfigFile () {
-    return new File(UI.getAppContext().getFilesDir(), /*debug ? "tdlib_proxy_debug.bin" :*/ "tdlib_proxy.bin");
+    return new File(AppContext.get().getFilesDir(), /*debug ? "tdlib_proxy_debug.bin" :*/ "tdlib_proxy.bin");
   }
 
   @Deprecated
@@ -3128,7 +3152,7 @@ public class Settings {
       int nightMode = pmc.getInt(KEY_NIGHT_MODE, NIGHT_MODE_DEFAULT);
       if (nightMode == NIGHT_MODE_AUTO) {
         try {
-          SensorManager sensorManager = (SensorManager) UI.getAppContext().getSystemService(Context.SENSOR_SERVICE);
+          SensorManager sensorManager = (SensorManager) AppContext.get().getSystemService(Context.SENSOR_SERVICE);
           if (sensorManager != null) {
             if (sensorManager.getDefaultSensor(Sensor.TYPE_LIGHT) == null) {
               Log.e("Disabling night mode, because light sensor is unavailable");
@@ -4683,7 +4707,7 @@ public class Settings {
       case TdApi.ProxyTypeMtproto.CONSTRUCTOR:
         return null;
       default: {
-        Td.assertProxyType_bc1a1076();
+        Td.assertProxyType_40673e07();
         throw Td.unsupported(type);
       }
     }
@@ -4698,7 +4722,7 @@ public class Settings {
       case TdApi.ProxyTypeMtproto.CONSTRUCTOR:
         return null;
       default: {
-        Td.assertProxyType_bc1a1076();
+        Td.assertProxyType_40673e07();
         throw Td.unsupported(type);
       }
     }
@@ -4713,7 +4737,7 @@ public class Settings {
       case TdApi.ProxyTypeHttp.CONSTRUCTOR:
         return 3;
       default:
-        Td.assertProxyType_bc1a1076();
+        Td.assertProxyType_40673e07();
         throw Td.unsupported(type);
     }
   }
@@ -4727,7 +4751,7 @@ public class Settings {
       case TdApi.ProxyTypeHttp.CONSTRUCTOR:
         return Proxy.TYPE_HTTP;
       default:
-        Td.assertProxyType_bc1a1076();
+        Td.assertProxyType_40673e07();
         throw Td.unsupported(type);
     }
   }
@@ -5072,7 +5096,7 @@ public class Settings {
       switch (proxy.type.getConstructor()) {
         case TdApi.ProxyTypeSocks5.CONSTRUCTOR: {
           TdApi.ProxyTypeSocks5 socks5 = (TdApi.ProxyTypeSocks5) proxy.type;
-          if (proxy.port == 9050 && StringUtils.isEmpty(socks5.username) && StringUtils.isEmpty(socks5.password) && U.isLocalhost(proxy.server.toLowerCase())) {
+          if (proxy.port == 9050 && StringUtils.isEmpty(socks5.username) && StringUtils.isEmpty(socks5.password) && U.isLocalhost(proxy.server)) {
             stringRes = R.string.ProxyTorNetwork;
           } else {
             stringRes = R.string.ProxySocks5;
@@ -5086,7 +5110,7 @@ public class Settings {
           stringRes = R.string.ProxyHttp;
           break;
         default:
-          Td.assertProxyType_bc1a1076();
+          Td.assertProxyType_40673e07();
           throw Td.unsupported(proxy.type);
       }
       return Lang.getString(stringRes, (target, argStart, argEnd, argIndex, needFakeBold) -> new CustomTypefaceSpan(null, ColorId.textLight), name);
@@ -5167,6 +5191,8 @@ public class Settings {
 
   private @NonNull List<Proxy> loadAvailableProxies () {
     List<Proxy> proxies = new ArrayList<>();
+    // Configs come before names and statistics by the order of keys
+    SparseArrayCompat<Proxy> proxiesById = new SparseArrayCompat<>();
     Blob blob = null;
     int[] order = pmc.getIntArray(KEY_PROXY_ORDER);
     for (final LevelDB.Entry entry : pmc.find(KEY_PROXY_ITEM_PREFIX)) {
@@ -5193,33 +5219,36 @@ public class Settings {
         if (proxy != null) {
           proxy.order = order != null ? ArrayUtils.indexOf(order, proxyId) : Proxy.ORDER_UNSET;
           proxies.add(proxy);
+          proxiesById.put(proxyId, proxy);
         } else {
           Log.w("Removing proxy configuration, because it cannot be read, proxyId:%d", proxyId);
           removeProxy(proxyId);
         }
-      } else if (!proxies.isEmpty()) {
-        Proxy lastProxy = proxies.get(proxies.size() - 1);
-        if (lastProxy.id == proxyId) {
+      } else {
+        Proxy proxy = proxiesById.get(proxyId);
+        if (proxy != null) {
           try {
-            switch (key) {
+            switch (subKey) {
               case KEY_PROXY_PREFIX_DESCRIPTION: {
-                lastProxy.description = entry.asString();
+                proxy.description = entry.asString();
                 break;
               }
               case KEY_PROXY_PREFIX_CONNECTED_COUNT: {
-                lastProxy.successfulConnectionsCount = entry.asInt();
+                proxy.successfulConnectionsCount = entry.asInt();
                 break;
               }
               case KEY_PROXY_PREFIX_LAST_CONNECTION: {
                 long[] lastConnectionInfo = entry.asLongArray();
-                lastProxy.lastConnectionTime = lastConnectionInfo.length > 0 ? lastConnectionInfo[0] : 0;
-                lastProxy.lastConnectionDuration = lastConnectionInfo.length > 1 ? lastConnectionInfo[1] : 0;
+                proxy.lastConnectionTime =
+                  lastConnectionInfo.length > 0 ? lastConnectionInfo[0] : 0;
+                proxy.lastConnectionDuration =
+                  lastConnectionInfo.length > 1 ? lastConnectionInfo[1] : 0;
                 break;
               }
               case KEY_PROXY_PREFIX_LAST_PING: {
                 long[] lastPingInfo = entry.asLongArray();
-                lastProxy.lastPingTime = lastPingInfo.length > 0 ? lastPingInfo[0] : 0;
-                lastProxy.lastPingResult = lastPingInfo.length > 1 ? lastPingInfo[1] : 0;
+                proxy.lastPingTime = lastPingInfo.length > 0 ? lastPingInfo[0] : 0;
+                proxy.lastPingResult = lastPingInfo.length > 1 ? lastPingInfo[1] : 0;
                 break;
               }
             }

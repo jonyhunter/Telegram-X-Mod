@@ -26,6 +26,8 @@ import org.thunderdog.challegram.R;
 import org.thunderdog.challegram.data.TD;
 import org.thunderdog.challegram.theme.ColorId;
 
+import java.util.Locale;
+
 public class Config {
   public static final boolean SUPPORT_SYSTEM_UNDERLINE_SPAN = true;
   public static final boolean FOREGROUND_SYNC_ALWAYS_ENABLED = true; // Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE;
@@ -44,6 +46,7 @@ public class Config {
   public static final boolean ADJUST_STATUS_BAR_TO_AVOID_DISPLAY_CUTOUT = false;
 
   public static final boolean NEED_SILENT_BROADCAST = false;
+  public static final boolean NEED_FLUSH_NOTIFICATION_DATA = false;
 
   public static final boolean SHOW_EMOJI_TONE_PICKER_ALWAYS = true;
 
@@ -56,6 +59,20 @@ public class Config {
 
   // Allow stretch bounce in places where the glow looks ugly
   public static final boolean HAS_NICE_OVER_SCROLL_EFFECT = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S;
+
+  // Telegram for iOS has a long-established bug and doesn't play rotated videos properly
+  // This affects all rotated videos (which even Telegram for iOS produces too).
+  // The only way around for the sender is to transcode video fully even when there's no need at all.
+  public static final boolean TRANSCODE_ROTATED_VIDEOS_FOR_IOS_CLIENT = true;
+
+  public static final boolean ENABLE_TEST_HOOKS = BuildConfig.TEST_HOOKS_ENABLED;
+
+  // How often at most a chat of the chat list layouts changes of its last message and unread count
+  public static final long CHAT_CHANGES_INTERVAL_MS = 100;
+
+  public static final boolean ENABLE_DELETE_CALL_HISTORY = BuildConfig.DEBUG;
+
+  public static final boolean DEBUG_TDLIB_REFERENCES = false;
 
   private static Boolean hasWebpSupport;
   public static boolean useBundledWebp () {
@@ -79,6 +96,7 @@ public class Config {
 
   public static final boolean NOTIFICATION_AUTO_CANCEL = true;
   public static final boolean NOTIFICATION_AUTO_CANCEL_SPECIFIC = true;
+  public static final boolean REUSE_NOTIFICATION_ICONS = true;
   public static final int MAX_RUNNING_TDLIBS = 5;
 
   public static final boolean NEED_LANGUAGE_WORKAROUND = false;
@@ -176,6 +194,8 @@ public class Config {
   public static final boolean USE_CRASHLYTICS = false;
 
   public static final boolean CALL_FROM_PREVIEW = false;
+  // Android 10 and older: the buttons of a call on the passcode above the keyboard of a password
+  public static final boolean CALL_BUTTONS_ABOVE_KEYBOARD = true;
 
   public static final boolean USE_GROUP_NAMES = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O;
 
@@ -197,6 +217,10 @@ public class Config {
   public static final float DEFAULT_ICON_SWITCH_SCALE = .4f;
   public static final boolean CUTOUT_ENABLED = true; // Build.VERSION.SDK_INT < Build.VERSION_CODES.O;
   public static final boolean EXPLICIT_DICE_AVAILABLE = false;
+
+  public static final boolean FOREGROUND_SERVICE_DEMO = false;
+  public static final boolean FOREGROUND_CONTACTS_SYNC_DEMO = false;
+  public static final boolean TEST_SYNC_CONTACTS_PROMPT = false;
 
   public static boolean useCloudPlayback (TdApi.Message playPauseFile) {
     if (USE_CLOUD_PLAYER && playPauseFile != null) {
@@ -245,7 +269,9 @@ public class Config {
 
   public static final boolean SHOW_COPY_REPORT_DETAILS_IN_SETTINGS = BuildConfig.EXPERIMENTAL;
 
-  public static final boolean FORCE_DISABLE_NOTIFICATIONS = BuildConfig.EXPERIMENTAL && !BuildConfig.DEBUG;
+  public static final boolean FORCE_DISABLE_NOTIFICATIONS =
+    BuildConfig.EXPERIMENTAL && !BuildConfig.DEBUG && !ENABLE_TEST_HOOKS &&
+    !BuildConfig.FIREBASE_MESSAGING_ENABLED;
 
   public static final int MINIMUM_CALL_CONTACTS_SUGGESTIONS = 3;
 
@@ -279,7 +305,7 @@ public class Config {
   public static final boolean TEST_CHAT_COUNTERS = false;
 
   public static boolean isThemeDoc (TdApi.Document doc) {
-    return doc != null && doc.fileName != null && doc.fileName.toLowerCase().endsWith("." + BuildConfig.THEME_FILE_EXTENSION);
+    return doc != null && doc.fileName != null && doc.fileName.toLowerCase(Locale.ROOT).endsWith("." + BuildConfig.THEME_FILE_EXTENSION);
   }
 
   public static final boolean DISABLE_PASSWORD_INVISIBILITY = true;
@@ -315,9 +341,6 @@ public class Config {
   public static final boolean REQUIRE_FIREBASE_SERVICES_FOR_SAFETYNET = false;
 
   public static final boolean USE_INPUT_VIEW_CLIPPING_FIX = false;
-
-  public static final int VOIP_CONNECTION_MIN_LAYER = 65;
-  public static final boolean FORCE_DIRECT_TGVOIP = false;
 
   public static final boolean ALLOW_SPONSORED_MESSAGE_LINK_COPY = true;
   public static final boolean PROTECT_ANONYMOUS_VOTING = false;

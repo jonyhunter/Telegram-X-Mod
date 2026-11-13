@@ -17,12 +17,10 @@ package tgx.td.client
 import android.os.SystemClock
 import androidx.annotation.IntDef
 import me.vkryl.core.BitwiseUtils
-import me.vkryl.core.clamp
 import org.drinkless.tdlib.TdApi.*
 import org.thunderdog.challegram.Log
 import tgx.td.*
 import java.util.concurrent.TimeUnit
-import kotlin.math.roundToLong
 
 data class TdlibOptions(
   @JvmField var version: String = "",
@@ -35,15 +33,16 @@ data class TdlibOptions(
   @JvmField var authenticationToken: String = "",
 
   @JvmField var expectBlocking: Boolean = false,
+  @JvmField var enabledProxyId: Int = 0,
 
   @JvmField var canIgnoreSensitiveContentRestrictions: Boolean = false,
   @JvmField var ignoreSensitiveContentRestrictions: Boolean = false,
 
   @JvmField var canSetNewChatPrivacySettings: Boolean = false,
   @JvmField var canArchiveAndMuteNewChatsFromUnknownUsers: Boolean = false,
-  @JvmField var canEditFactCheck: Boolean = false,
   @JvmField var canWithdrawChatRevenue: Boolean = false,
   @JvmField var canGiftStars: Boolean = false,
+  @JvmField var canCraftFromWithdrawnFirstGift: Boolean = false,
   @JvmField var canEnablePaidMessages: Boolean = false,
   @JvmField var canPreloadWeather: Boolean = false,
 
@@ -69,7 +68,12 @@ data class TdlibOptions(
 
   @JvmField var usdToThousandStarRate: Long = 0,
   @JvmField var thousandStarToUsdRate: Long = 0,
-  @JvmField var millionToncoinToUsdRate: Long = 0,
+  @JvmField var millionGramToUsdRate: Long = 0,
+
+  @JvmField var canUseTonWallet: Boolean = false,
+  @JvmField var tonWalletTransferAmountMin: Long = 100000000L,
+  @JvmField var tonWalletGaslessTransferAmountMin: Long = 100000000L,
+  @JvmField var tonWalletGaslessTransferDailyCountMax: Int = 5,
 
   @JvmField var giftTextLengthMax: Int = 128,
   @JvmField var pinnedGiftCountMax: Int = 6,
@@ -78,11 +82,12 @@ data class TdlibOptions(
   @JvmField var giftResaleStarCountMin: Long = 125L,
   @JvmField var giftResaleStarCountMax: Long = 100000L,
   @JvmField var giftResaleEarningsPerMille: Long = 800L,
-  @JvmField var giftResaleToncoinCentCountMax: Long = 10000000L,
-  @JvmField var giftResaleToncoinCentCountMin: Long = 700L,
+  @JvmField var giftResaleGramCentCountMax: Long = 10000000L,
+  @JvmField var giftResaleGramCentCountMin: Long = 700L,
   @JvmField var giftResaleStarEarningsPerMille: Int = 800,
-  @JvmField var giftResaleToncoinEarningsPerMille: Int = 900,
+  @JvmField var giftResaleGramEarningsPerMille: Int = 900,
 
+  @JvmField var starTopUpDisabled: Boolean = false,
   @JvmField var starWithdrawalCountMin: Long = 1000L,
   @JvmField var starWithdrawalCountMax: Long = 25000000L,
   @JvmField var paidReactionStarCountMax: Long = 2500L,
@@ -90,9 +95,9 @@ data class TdlibOptions(
   @JvmField var paidMessageStarCountMax: Long = 10000L,
   @JvmField var paidGroupCallMessageStarCountMax: Long = 35000L,
   @JvmField var paidMediaMessageStarCountMax: Long = 10000L,
-  @JvmField var subscriptionStarCountMin: Long = 10000L,
   @JvmField var subscriptionStarCountMax: Long = 10000L,
   @JvmField var directChannelMessageStarCountDefault: Long = 10L,
+  @JvmField var welcomeMessageCountMax: Int = 3,
 
   @JvmField var affiliateProgramCommissionPerMilleMin: Long = 1L,
   @JvmField var affiliateProgramCommissionPerMilleMax: Long = 800L,
@@ -104,15 +109,15 @@ data class TdlibOptions(
   @JvmField var suggestedPostStarCountMin: Long = 5L,
   @JvmField var suggestedPostStarCountMax: Long = 100000L,
   @JvmField var suggestedPostStarEarningsPerMille: Long = 850L,
-  @JvmField var suggestedPostToncoinCentCountMin: Long = 1L,
-  @JvmField var suggestedPostToncoinCentCountMax: Long = 1000000L,
-  @JvmField var suggestedPostToncoinEarningsPerMille: Long = 850L,
+  @JvmField var suggestedPostGramCentCountMin: Long = 1L,
+  @JvmField var suggestedPostGramCentCountMax: Long = 1000000L,
+  @JvmField var suggestedPostGramEarningsPerMille: Long = 850L,
   @JvmField var suggestedPostSendDelayMin: Int = 300,
   @JvmField var suggestedPostSendDelayMax: Int = 2678400,
 
   @JvmField var tMeUrl: String = "",
   @JvmField var tonBlockchainExplorerUrl: String = "",
-  @JvmField var toncoinTopUpUrl: String = "",
+  @JvmField var gramTopUpUrl: String = "",
 
   @JvmField var languagePackId: String = "",
   @JvmField var suggestedLanguagePackId: String = "",
@@ -120,25 +125,28 @@ data class TdlibOptions(
 
   @JvmField var animationSearchBotUsername: String = "gif",
   @JvmField var venueSearchBotUsername: String = "foursquare",
+  @JvmField var audioSearchBotUsername: String = "",
   @JvmField var photoSearchBotUsername: String = "pic",
 
   @JvmField var antiSpamBotUserId: Long = 0L,
   @JvmField var channelBotUserId: Long = TELEGRAM_CHANNEL_BOT_ACCOUNT_ID,
   @JvmField var groupAnonymousBotUserId: Long = 0L,
-  @JvmField var repliesBotUserId: Long = TELEGRAM_REPLIES_BOT_ACCOUNT_ID,
 
-  @JvmField var repliesBotChatId: Long = fromUserId(repliesBotUserId),
+  @JvmField var repliesBotChatId: Long = fromUserId(TELEGRAM_REPLIES_BOT_ACCOUNT_ID),
   @JvmField var telegramServiceNotificationsChatId: Long = fromUserId(TELEGRAM_ACCOUNT_ID),
   @JvmField var verificationCodesBotChatId: Long = fromUserId(VERIFICATION_CODES_BOT_ACCOUNT_ID),
 
   @JvmField var botMediaPreviewCountMax: Int = 12,
   @JvmField var botVerificationCustomDescriptionLengthMax: Int = 70,
+  @JvmField var secondaryBotUsernameCountMax: Int = 2,
 
   @JvmField var canUseLoginPasskey: Boolean = false,
   @JvmField var loginPasskeyCountMax: Int = 5,
 
   @JvmField var canAcceptCalls: Boolean = false,
   @JvmField var callsEnabled: Boolean = true,
+
+  @JvmField var showMessageEditDateByDefault: Boolean = true,
 
   @JvmField var pendingTextMessagePeriod: Int = 30,
 
@@ -151,7 +159,6 @@ data class TdlibOptions(
   @JvmField var suggestedVideoNoteVideoBitrate: Long = 1000L,
   @JvmField var suggestedVideoNoteAudioBitrate: Long = 64L,
   @JvmField var suggestedVideoNoteLength: Long = 384L,
-  @JvmField var videoNoteMaxSize: Long = 12582912L,
 
   @JvmField var forwardedMessageCountMax: Int = 100,
   @JvmField var favoriteStickersLimit: Int = 5,
@@ -173,10 +180,16 @@ data class TdlibOptions(
   @JvmField var messageCaptionLengthMax: Int = 1024,
   @JvmField var messageReplyQuoteLengthMax: Int = 1024,
 
+  @JvmField var richMessageTextLengthMax: Int = 32768,
+  @JvmField var richMessageBlockCountMax: Int = 500,
+  @JvmField var richMessageDepthMax: Int = 16,
+  @JvmField var richMessageMediaCountMax: Int = 50,
+  @JvmField var richMessageTableColumnCountMax: Int = 20,
+
   @JvmField var textCompositionStyleExampleCount: Int = 3,
   @JvmField var textCompositionStylePromptLengthMax: Int = 1024,
   @JvmField var textCompositionStyleTitleLengthMax: Int = 12,
-  @JvmField var addedTextCompositionStyleMax: Int = 5,
+  @JvmField var addedTextCompositionStyleCountMax: Int = 5,
 
   @JvmField var pollAnswerCountMax: Int = 12,
   @JvmField var pollOpenPeriodMax: Int = 2628000,
@@ -190,6 +203,9 @@ data class TdlibOptions(
 
   @JvmField var basicGroupSizeMax: Int = 200,
   @JvmField var supergroupSizeMax: Int = 200000,
+
+  @JvmField var communityChatCountMax: Int = 100,
+  @JvmField var communityBotCountMax: Int = 100,
 
   @JvmField var pinnedChatCountMax: Int = 5,
   @JvmField var pinnedArchivedChatCountMax: Int = 100,
@@ -223,34 +239,19 @@ data class TdlibOptions(
 
   @JvmField var forceInAppUpdate: Boolean = false,
   @JvmField var youtubePipDisabled: Boolean = false,
-
-  @JvmField var qrLoginCamera: Boolean = true,
+  @JvmField var richMessagePostingDisabled: Boolean = false,
 
   @JvmField var stickersEmojiSuggestOnlyApi: Boolean = false,
-  @JvmField var emojiesAnimatedZoom: Float = DEFAULT_EMOJIES_ANIMATED_ZOOM.toFloat(),
-
-  @JvmField var dialogFiltersEnabled: Boolean = true,
-  @JvmField var dialogFiltersTooltip: Boolean = true,
-
-  @JvmField var giveawayGiftsPurchaseAvailable: Boolean = true,
-  @JvmField var starsPurchaseBlocked: Boolean = false,
-  @JvmField var starGiftsBlocked: Boolean = false,
 
   @JvmField var premiumPlayMarketDirectCurrencyList: List<String> = listOf(),
 
-  @JvmField var storyExpirePeriod: Long = 0,
-  @JvmField var storyPostingEnabled: Boolean = true,
   @JvmField var storyAllHidden: Boolean = false,
 
   @JvmField var translationsManualEnabled: Boolean = true,
   @JvmField var translationsAutoEnabled: Boolean = true,
 
-  @JvmField var starRefProgramAllowed: Boolean = false,
-  @JvmField var starRefConnectAllowed: Boolean = false,
-
   @JvmField var isDeveloper: Boolean = false,
 
-  @JvmField var groupCallVideoParticipantsMax: Int = 10000,
   @JvmField var rtcServers: List<RtcServer> = listOf()
 ) {
   private val map: MutableMap<String, OptionValue> = mutableMapOf()
@@ -278,6 +279,11 @@ data class TdlibOptions(
 
       "expect_blocking" ->
         expectBlocking = value.boolValue()
+      "enabled_proxy_id" ->
+        enabledProxyId = value.intValue()
+
+      "show_message_edit_date_by_default" ->
+        showMessageEditDateByDefault = value.boolValue()
 
       "can_ignore_sensitive_content_restrictions" ->
         canIgnoreSensitiveContentRestrictions = value.boolValue()
@@ -288,12 +294,12 @@ data class TdlibOptions(
         canArchiveAndMuteNewChatsFromUnknownUsers = value.boolValue()
       "can_set_new_chat_privacy_settings" ->
         canSetNewChatPrivacySettings = value.boolValue()
-      "can_edit_fact_check" ->
-        canEditFactCheck = value.boolValue()
       "can_withdraw_chat_revenue" ->
         canWithdrawChatRevenue = value.boolValue()
       "can_gift_stars" ->
         canGiftStars = value.boolValue()
+      "can_craft_from_withdrawn_first_gift" ->
+        canCraftFromWithdrawnFirstGift = value.boolValue()
       "can_enable_paid_messages" ->
         canEnablePaidMessages = value.boolValue()
       "can_preload_weather" ->
@@ -335,8 +341,17 @@ data class TdlibOptions(
         usdToThousandStarRate = value.longValue()
       "thousand_star_to_usd_rate" ->
         thousandStarToUsdRate = value.longValue()
-      "million_toncoin_to_usd_rate" ->
-        millionToncoinToUsdRate = value.longValue()
+      "million_gram_to_usd_rate" ->
+        millionGramToUsdRate = value.longValue()
+
+      "can_use_ton_wallet" ->
+        canUseTonWallet = value.boolValue()
+      "ton_wallet_transfer_amount_min" ->
+        tonWalletTransferAmountMin = value.longValue()
+      "ton_wallet_gasless_transfer_amount_min" ->
+        tonWalletGaslessTransferAmountMin = value.longValue()
+      "ton_wallet_gasless_transfer_daily_count_max" ->
+        tonWalletGaslessTransferDailyCountMax = value.intValue()
 
       "gift_text_length_max" ->
         giftTextLengthMax = value.intValue()
@@ -358,13 +373,15 @@ data class TdlibOptions(
         giftResaleEarningsPerMille = value.longValue()
       "gift_resale_star_earnings_per_mille" ->
         giftResaleStarEarningsPerMille = value.intValue()
-      "gift_resale_toncoin_cent_count_max" ->
-        giftResaleToncoinCentCountMax = value.longValue()
-      "gift_resale_toncoin_cent_count_min" ->
-        giftResaleToncoinCentCountMin = value.longValue()
-      "gift_resale_toncoin_earnings_per_mille" ->
-        giftResaleToncoinEarningsPerMille = value.intValue()
+      "gift_resale_gram_cent_count_max" ->
+        giftResaleGramCentCountMax = value.longValue()
+      "gift_resale_gram_cent_count_min" ->
+        giftResaleGramCentCountMin = value.longValue()
+      "gift_resale_gram_earnings_per_mille" ->
+        giftResaleGramEarningsPerMille = value.intValue()
 
+      "star_top_up_disabled" ->
+        starTopUpDisabled = value.boolValue()
       "star_withdrawal_count_min" ->
         starWithdrawalCountMin = value.longValue()
       "star_withdrawal_count_max" ->
@@ -379,12 +396,12 @@ data class TdlibOptions(
         paidGroupCallMessageStarCountMax = value.longValue()
       "paid_media_message_star_count_max" ->
         paidMediaMessageStarCountMax = value.longValue()
-      "subscription_star_count_min" ->
-        subscriptionStarCountMin = value.longValue()
       "subscription_star_count_max" ->
         subscriptionStarCountMax = value.longValue()
       "direct_channel_message_star_count_default" ->
-        directChannelMessageStarCountDefault = value.longValue() /*10*/
+        directChannelMessageStarCountDefault = value.longValue()
+      "welcome_message_count_max" ->
+        welcomeMessageCountMax = value.intValue()
 
       "affiliate_program_commission_per_mille_min" ->
         affiliateProgramCommissionPerMilleMin = value.longValue()
@@ -404,12 +421,12 @@ data class TdlibOptions(
         suggestedPostStarCountMax = value.longValue()
       "suggested_post_star_earnings_per_mille" ->
         suggestedPostStarEarningsPerMille = value.longValue()
-      "suggested_post_toncoin_cent_count_min" ->
-        suggestedPostToncoinCentCountMin = value.longValue()
-      "suggested_post_toncoin_cent_count_max" ->
-        suggestedPostToncoinCentCountMax = value.longValue()
-      "suggested_post_toncoin_earnings_per_mille" ->
-        suggestedPostToncoinEarningsPerMille = value.longValue()
+      "suggested_post_gram_cent_count_min" ->
+        suggestedPostGramCentCountMin = value.longValue()
+      "suggested_post_gram_cent_count_max" ->
+        suggestedPostGramCentCountMax = value.longValue()
+      "suggested_post_gram_earnings_per_mille" ->
+        suggestedPostGramEarningsPerMille = value.longValue()
       "suggested_post_send_delay_min" ->
         suggestedPostSendDelayMin = value.intValue()
       "suggested_post_send_delay_max" ->
@@ -419,8 +436,8 @@ data class TdlibOptions(
         tMeUrl = value.stringValue()
       "ton_blockchain_explorer_url" ->
         tonBlockchainExplorerUrl = value.stringValue()
-      "toncoin_top_up_url" ->
-        toncoinTopUpUrl = value.stringValue()
+      "gram_top_up_url" ->
+        gramTopUpUrl = value.stringValue()
 
       "language_pack_id" ->
         languagePackId = value.stringValue()
@@ -434,6 +451,8 @@ data class TdlibOptions(
         animationSearchBotUsername = value.stringValue()
       "venue_search_bot_username" ->
         venueSearchBotUsername = value.stringValue()
+      "audio_search_bot_username" ->
+        audioSearchBotUsername = value.stringValue()
       "photo_search_bot_username" ->
         photoSearchBotUsername = value.stringValue()
 
@@ -443,8 +462,6 @@ data class TdlibOptions(
         channelBotUserId = value.longValue()
       "group_anonymous_bot_user_id" ->
         groupAnonymousBotUserId = value.longValue()
-      "replies_bot_user_id" ->
-        repliesBotUserId = value.longValue()
 
       "replies_bot_chat_id" ->
         repliesBotChatId = value.longValue()
@@ -457,6 +474,8 @@ data class TdlibOptions(
         botMediaPreviewCountMax = value.intValue()
       "bot_verification_custom_description_length_max" ->
         botVerificationCustomDescriptionLengthMax = value.intValue()
+      "secondary_bot_username_count_max" ->
+        secondaryBotUsernameCountMax = value.intValue()
 
       "can_use_login_passkey" ->
         canUseLoginPasskey = value.boolValue()
@@ -522,14 +541,25 @@ data class TdlibOptions(
       "message_reply_quote_length_max" ->
         messageReplyQuoteLengthMax = value.intValue()
 
+      "rich_message_text_length_max" ->
+        richMessageTextLengthMax = value.intValue()
+      "rich_message_block_count_max" ->
+        richMessageBlockCountMax = value.intValue()
+      "rich_message_depth_max" ->
+        richMessageDepthMax = value.intValue()
+      "rich_message_media_count_max" ->
+        richMessageMediaCountMax = value.intValue()
+      "rich_message_table_column_count_max" ->
+        richMessageTableColumnCountMax = value.intValue()
+
       "text_composition_style_example_count" ->
         textCompositionStyleExampleCount = value.intValue()
       "text_composition_style_prompt_length_max" ->
         textCompositionStylePromptLengthMax = value.intValue()
       "text_composition_style_title_length_max" ->
         textCompositionStyleTitleLengthMax = value.intValue()
-      "added_text_composition_style_max" ->
-        addedTextCompositionStyleMax = value.intValue()
+      "added_text_composition_style_count_max" ->
+        addedTextCompositionStyleCountMax = value.intValue()
 
       "poll_answer_count_max" ->
         pollAnswerCountMax = value.intValue()
@@ -552,6 +582,11 @@ data class TdlibOptions(
         basicGroupSizeMax = value.intValue()
       "supergroup_size_max" ->
         supergroupSizeMax = value.intValue()
+
+      "community_chat_count_max" ->
+        communityChatCountMax = value.intValue()
+      "community_bot_count_max" ->
+        communityBotCountMax = value.intValue()
 
       "pinned_chat_count_max" ->
         pinnedChatCountMax = value.intValue()
@@ -653,26 +688,11 @@ data class TdlibOptions(
         forceInAppUpdate = value.boolValue()
       "youtube_pip" ->
         youtubePipDisabled = value.stringValue() == "disabled"
-
-      "qr_login_camera" ->
-        qrLoginCamera = value.boolValue()
+      "rich_message_posting" ->
+        richMessagePostingDisabled = value.stringValue() == "disabled"
 
       "stickers_emoji_suggest_only_api" ->
         stickersEmojiSuggestOnlyApi = value.boolValue()
-      "emojies_animated_zoom" ->
-        emojiesAnimatedZoom = maxOf(DEFAULT_EMOJIES_ANIMATED_ZOOM, clamp(value.numberValue())).toFloat()
-
-      "dialog_filters_enabled" ->
-        dialogFiltersEnabled = value.boolValue()
-      "dialog_filters_tooltip" ->
-        dialogFiltersTooltip = value.boolValue()
-
-      "giveaway_gifts_purchase_available" ->
-        giveawayGiftsPurchaseAvailable = value.boolValue()
-      "stars_purchase_blocked" ->
-        starsPurchaseBlocked = value.boolValue()
-      "stargifts_blocked" ->
-        starGiftsBlocked = value.boolValue()
 
       "premium_playmarket_direct_currency_list" ->
         premiumPlayMarketDirectCurrencyList = value.let {
@@ -687,10 +707,6 @@ data class TdlibOptions(
           }
         }
 
-      "story_expire_period" ->
-        storyExpirePeriod = value.longValue()
-      "stories_posting" ->
-        storyPostingEnabled = value.stringValue() == "enabled"
       "stories_all_hidden" ->
         storyAllHidden = value.boolValue()
 
@@ -699,16 +715,9 @@ data class TdlibOptions(
       "translations_auto_enabled" ->
         translationsAutoEnabled = value.stringValue() == "enabled"
 
-      "starref_program_allowed" ->
-        starRefProgramAllowed = value.boolValue()
-      "starref_connect_allowed" ->
-        starRefConnectAllowed = value.boolValue()
-
       "dev" ->
         isDeveloper = value.boolValue()
 
-      "groupcall_video_participants_max" ->
-        groupCallVideoParticipantsMax = value.intValue()
       "rtc_servers" ->
         rtcServers = value.let {
           if (it is JsonValueArray) {
@@ -724,33 +733,12 @@ data class TdlibOptions(
           }
         }
 
-      "round_video_encoding" -> {
-        if (value is JsonValueObject) {
-          for (property in value.members) {
-            if (property.value !is JsonValueNumber)
-              continue
-            val number = property.value.numberValue().roundToLong()
-            when (property.key) {
-              "diameter" ->
-                suggestedVideoNoteLength = number
-              "video_bitrate" ->
-                suggestedVideoNoteVideoBitrate = number
-              "audio_bitrate" ->
-                suggestedVideoNoteAudioBitrate = number
-              "max_size" ->
-                videoNoteMaxSize = number
-            }
-          }
-        }
-      }
-
       "ios_disable_parallel_channel_reset",
       "small_queue_max_active_operations_count",
       "large_queue_max_active_operations_count",
       "lite_battery_min_pct",
       "lite_device_class",
-      "lite_app_options",
-      "test" -> {
+      "lite_app_options" -> {
         // Nothing to do
       }
       else -> {
@@ -858,5 +846,3 @@ data class RtcServer(
     map["password"]?.stringValue() ?: ""
   )
 }
-
-const val DEFAULT_EMOJIES_ANIMATED_ZOOM = .75

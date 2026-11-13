@@ -35,6 +35,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Set;
 
 public class TgxCacheDocumentsProvider extends DocumentsProvider {
@@ -350,7 +351,7 @@ public class TgxCacheDocumentsProvider extends DocumentsProvider {
     String name = file.getName();
     String extension = MimeTypeMap.getFileExtensionFromUrl(name);
     if (!TextUtils.isEmpty(extension)) {
-      String mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension.toLowerCase());
+      String mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension.toLowerCase(Locale.ROOT));
       if (!TextUtils.isEmpty(mimeType)) {
         return mimeType;
       }

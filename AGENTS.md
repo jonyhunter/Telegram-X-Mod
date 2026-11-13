@@ -2,6 +2,10 @@
 
 用户母语是简体中文。除功能代码、系统 API、第三方库名称、协议字段、配置键名、包名、命名空间、英文日志、专业术语、技能名称等必须保持原文的内容外，所有对外可见内容均使用简体中文。
 
+## 当前上游结构说明（2026-11-13 重建）
+
+当前已同步上游版本 1829（`7fe047c8861677845621922522c651bac6924d0c`）。以下旧构建示例仅为历史上下文：当前需要 JDK 25，使用 `:app:assembleLatestRelease -Pabi=arm64`。ABI flavor 已由 `Extensions.findAbiFilters` 全局过滤器取代，通过 `tgx-module` 同时约束 LevelDB 等原生库。`app.languages`、`app.output_version_code`、`app.disable_push` 在 `AppConfigurationSource` 解析。不要恢复已删除的 `ConfigurationPlugin`、`BaseTask`、`GitVersionValueSource`。语言更新任务现为 `fetchLocalizedStrings`。完整说明见 `docs/TELEGRAM_Z_CUSTOMIZATIONS.md`。
+
 ## 二次开发恢复手册
 
 核心二次开发内容与后续同步上游 `main` 后的恢复步骤，记录在：

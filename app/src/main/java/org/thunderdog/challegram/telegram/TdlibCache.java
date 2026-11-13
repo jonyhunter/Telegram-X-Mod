@@ -32,7 +32,6 @@ import org.drinkless.tdlib.TdApi;
 import org.thunderdog.challegram.BuildConfig;
 import org.thunderdog.challegram.Log;
 import org.thunderdog.challegram.R;
-import org.thunderdog.challegram.TDLib;
 import org.thunderdog.challegram.component.dialogs.ChatView;
 import org.thunderdog.challegram.core.Lang;
 import org.thunderdog.challegram.data.AvatarPlaceholder;
@@ -47,6 +46,7 @@ import org.thunderdog.challegram.voip.annotation.CallState;
 import org.thunderdog.challegram.voip.gui.CallSettings;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -81,6 +81,11 @@ public class TdlibCache implements LiveLocationManager.OutputDelegate, CleanupSt
   public interface MyUserDataChangeListener {
     void onMyUserUpdated (TdApi.User myUser);
     default void onMyUserBioUpdated (@Nullable TdApi.FormattedText newBio) { }
+  }
+
+  public interface CommunityDataChangeListener {
+    default void onCommunityUpdated (TdApi.Community community) { }
+    default void onCommunityFullUpdated (long id, TdApi.CommunityFullInfo community) { }
   }
 
   public interface BasicGroupDataChangeListener {
@@ -119,6 +124,11 @@ public class TdlibCache implements LiveLocationManager.OutputDelegate, CleanupSt
   private final ReferenceLongMap<UserStatusChangeListener> statusListeners = new ReferenceLongMap<>(true, statusFullnessListener);
   private final ReferenceLongMap<UserStatusChangeListener> simpleStatusListeners = new ReferenceLongMap<>(true, null);
   private final ReferenceList<MyUserDataChangeListener> myUserListeners = new ReferenceList<>(true);
+
+  private final HashMap<Long, TdApi.Community> communities = new HashMap<>();
+  private final HashMap<Long, TdApi.CommunityFullInfo> communitiesFull = new HashMap<>();
+  private final ReferenceList<CommunityDataChangeListener> communityGlobalListeners = new ReferenceList<>(true);
+  private final ReferenceLongMap<CommunityDataChangeListener> communityListeners = new ReferenceLongMap<>(true);
 
   private final HashMap<Long, TdApi.BasicGroup> basicGroup = new HashMap<>();
   private final HashMap<Long, TdApi.BasicGroupFullInfo> basicGroupFull = new HashMap<>();
@@ -466,9 +476,6 @@ public class TdlibCache implements LiveLocationManager.OutputDelegate, CleanupSt
     }
 
     if (isMe) {
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        TdlibNotificationChannelGroup.updateGroup(newUser, tdlib.account().isDebug());
-      }
       tdlib.context().onUpdateAccountProfile(tdlib.id(), newUser, !hadUser);
     } else {
       if (isContactChanged) {
@@ -557,6 +564,38 @@ public class TdlibCache implements LiveLocationManager.OutputDelegate, CleanupSt
     }
   }
 
+  // Community
+
+  @TdlibThread
+  void onUpdateCommunity (TdApi.UpdateCommunity update) {
+    boolean updated;
+    synchronized (dataLock) {
+      TdApi.Community community = update.community;
+      TdApi.Community oldCommunity = communities.get(update.community.id);
+      communities.put(community.id, community);
+      updated = oldCommunity != null;
+    }
+    if (updated) {
+      notifyListeners(communityGlobalListeners.iterator(), update.community);
+      notifyListeners(communityListeners.iterator(update.community.id), update.community);
+    }
+  }
+
+  @TdlibThread
+  void onUpdateCommunityFull (TdApi.UpdateCommunityFullInfo update) {
+    boolean updated;
+    synchronized (dataLock) {
+      TdApi.CommunityFullInfo community = update.communityFullInfo;
+      TdApi.CommunityFullInfo oldCommunity = communitiesFull.get(update.communityId);
+      communitiesFull.put(update.communityId, community);
+      updated = oldCommunity != null;
+    }
+    if (updated) {
+      notifyListeners(communityGlobalListeners.iterator(), update.communityId, update.communityFullInfo);
+      notifyListeners(communityListeners.iterator(update.communityId), update.communityId, update.communityFullInfo);
+    }
+  }
+
   // User Blacklist
 
   @TdlibThread
@@ -599,18 +638,8 @@ public class TdlibCache implements LiveLocationManager.OutputDelegate, CleanupSt
       notifyListeners(supergroupsGlobalListeners.iterator(), supergroup);
       notifyListeners(supergroupListeners.iterator(supergroup.id), supergroup);
     }
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && updateMode == UPDATE_MODE_IMPORTANT) {
-      if (chat != null) {
-        try {
-          TdlibNotificationChannelGroup.updateChat(tdlib, myUserId, chat);
-        } catch (TdlibNotificationChannelGroup.ChannelCreationFailureException e) {
-          TDLib.Tag.notifications("Unable to update notification channel for supergroup %d:\n%s",
-            update.supergroup.id,
-            Log.toString(e)
-          );
-          tdlib.settings().trackNotificationChannelProblem(e, ChatId.fromSupergroupId(update.supergroup.id));
-        }
-      }
+    if (updateMode == UPDATE_MODE_IMPORTANT && chat != null) {
+      tdlib.notifications().updateChatChannel(chat.id);
     }
   }
 
@@ -847,7 +876,7 @@ public class TdlibCache implements LiveLocationManager.OutputDelegate, CleanupSt
   }
 
   public void unsubscribeFromCallUpdates (int callId, CallStateChangeListener listener) {
-    putCallListener(callId, listener);
+    callListeners.remove(callId, listener);
   }
 
   public void addMyUserListener (MyUserDataChangeListener listener) {
@@ -1148,6 +1177,20 @@ public class TdlibCache implements LiveLocationManager.OutputDelegate, CleanupSt
   }
 
   @Nullable
+  public TdApi.Community community (long communityId) {
+    synchronized (dataLock) {
+      return communities.get(communityId);
+    }
+  }
+
+  @Nullable
+  public TdApi.CommunityFullInfo communityFull (long communityId) {
+    synchronized (dataLock) {
+      return communitiesFull.get(communityId);
+    }
+  }
+
+  @Nullable
   public TdApi.BasicGroup basicGroup (long basicGroupId) {
     synchronized (dataLock) {
       return basicGroup.get(basicGroupId);
@@ -1414,8 +1457,8 @@ public class TdlibCache implements LiveLocationManager.OutputDelegate, CleanupSt
     return -1;
   }
 
-  void updateLiveLocation (long chatId, long messageId, TdApi.MessageLocation location) {
-    if (location.livePeriod == 0) {
+  void updateLiveLocation (long chatId, long messageId, TdApi.MessageLiveLocation liveLocation) {
+    if (liveLocation.location.livePeriod == 0) {
       return;
     }
     synchronized (outputLocations) {
@@ -1427,8 +1470,8 @@ public class TdlibCache implements LiveLocationManager.OutputDelegate, CleanupSt
         return;
       }
       TdApi.Message message = outputLocations.get(foundIndex);
-      message.content = location;
-      boolean removed = location.expiresIn == 0;
+      message.content = liveLocation;
+      boolean removed = liveLocation.expiresIn == 0;
       if (removed) {
         outputLocations.remove(foundIndex);
         notifyOutputLocationsChanged(-1);
@@ -1468,7 +1511,7 @@ public class TdlibCache implements LiveLocationManager.OutputDelegate, CleanupSt
       for (int i = size - 1; i >= 0; i--) {
         TdApi.Message msg = outputLocations.get(i);
         if (chatId == 0 || msg.chatId == chatId) {
-          tdlib.client().send(new TdApi.EditMessageLiveLocation(msg.chatId, msg.id, null, null, 0, 0, 0), tdlib.silentHandler());
+          tdlib.client().send(new TdApi.EditMessageLiveLocation(msg.chatId, msg.id, null, null), tdlib.silentHandler());
         }
       }
     }
@@ -1505,17 +1548,17 @@ public class TdlibCache implements LiveLocationManager.OutputDelegate, CleanupSt
     synchronized (outputLocations) {
       Log.v("Updating %d live location messages", outputLocations.size());
       for (final TdApi.Message message : outputLocations) {
-        tdlib.send(new TdApi.EditMessageLiveLocation(message.chatId, message.id, message.replyMarkup, location, 0, heading, 0), (resultMessage, error) -> {
+        tdlib.send(new TdApi.EditMessageLiveLocation(message.chatId, message.id, message.replyMarkup, new TdApi.LiveLocation(location, 0, heading, 0)), (resultMessage, error) -> {
           if (error != null) {
             Log.e("Error broadcasting location: %s", TD.toErrorString(error));
           } else {
             message.editDate = resultMessage.editDate;
-            if (Td.isLocation(resultMessage.content)) {
-              TdApi.MessageLocation in = (TdApi.MessageLocation) resultMessage.content;
-              TdApi.MessageLocation out = (TdApi.MessageLocation) message.content;
-              out.expiresIn = in.livePeriod;
-              out.location.latitude = in.location.latitude;
-              out.location.longitude = in.location.longitude;
+            if (Td.isLiveLocation(resultMessage.content)) {
+              TdApi.MessageLiveLocation in = (TdApi.MessageLiveLocation) resultMessage.content;
+              TdApi.MessageLiveLocation out = (TdApi.MessageLiveLocation) message.content;
+              out.expiresIn = in.location.livePeriod;
+              out.location.location.latitude = in.location.location.latitude;
+              out.location.location.longitude = in.location.location.longitude;
               onLiveLocationChanged(message);
             }
           }
@@ -1564,6 +1607,22 @@ public class TdlibCache implements LiveLocationManager.OutputDelegate, CleanupSt
     if (list != null) {
       while (list.hasNext()) {
         list.next().onUserStatusChanged(userId, status, uiOnly);
+      }
+    }
+  }
+
+  private static void notifyListeners (@Nullable Iterator<CommunityDataChangeListener> list, TdApi.Community community) {
+    if (list != null) {
+      while (list.hasNext()) {
+        list.next().onCommunityUpdated(community);
+      }
+    }
+  }
+
+  private static void notifyListeners (@Nullable Iterator<CommunityDataChangeListener> list, long id, TdApi.CommunityFullInfo community) {
+    if (list != null) {
+      while (list.hasNext()) {
+        list.next().onCommunityFullUpdated(id, community);
       }
     }
   }
@@ -1724,6 +1783,61 @@ public class TdlibCache implements LiveLocationManager.OutputDelegate, CleanupSt
   private void notifyUserFullListeners (long userId, TdApi.UserFullInfo userFull) {
     notifyListeners(userListeners.iterator(0L), userId, userFull);
     notifyListeners(userListeners.iterator(userId), userId, userFull);
+  }
+
+  @UiThread
+  void onTimeFormatChanged () {
+    // Only users whose last seen shows a time or a date, by listeners of their own ids, never by
+    // the listeners of all users; rows of lists of users format at their bind
+    notifyFormattedStatuses(statusListeners);
+    notifyFormattedStatuses(simpleStatusListeners);
+  }
+
+  private void notifyFormattedStatuses (ReferenceLongMap<UserStatusChangeListener> listeners) {
+    for (long userId : userIdsOf(listeners)) {
+      TdApi.User user = user(userId);
+      if (user != null && isLastSeenFormatted(userId, user)) {
+        notifyUserStatusListeners(listeners.iterator(userId), userId, user.status, true);
+      }
+    }
+  }
+
+  private static long[] userIdsOf (ReferenceLongMap<?> listeners) {
+    // Copied, since listeners can unsubscribe
+    synchronized (listeners.mapUnchecked()) {
+      Set<Long> keys = listeners.keySetUnchecked();
+      if (keys == null) {
+        return new long[0];
+      }
+      long[] userIds = new long[keys.size()];
+      int count = 0;
+      for (long userId : keys) {
+        if (userId != 0) {
+          userIds[count++] = userId;
+        }
+      }
+      return count == userIds.length ? userIds : Arrays.copyOf(userIds, count);
+    }
+  }
+
+  private boolean isLastSeenFormatted (long userId, TdApi.User user) {
+    // As TdlibStatusManager.getPrivateChatSubtitle shows the last seen of a user with a time or a
+    // date, not "online", "recently" or a duration, and not for bots, support or service chats
+    if (userId == 0 || tdlib.isSelfUserId(userId) || user.isSupport ||
+      user.type.getConstructor() != TdApi.UserTypeRegular.CONSTRUCTOR ||
+      tdlib.isServiceNotificationsChat(ChatId.fromUserId(userId)) ||
+      tdlib.isRepliesChat(ChatId.fromUserId(userId)) ||
+      user.status.getConstructor() != TdApi.UserStatusOffline.CONSTRUCTOR) {
+      return false;
+    }
+    int wasOnline = ((TdApi.UserStatusOffline) user.status).wasOnline;
+    return wasOnline > 0 && Lang.isRelativeDateFormatted(
+      wasOnline,
+      TimeUnit.SECONDS,
+      tdlib.currentTimeMillis(),
+      TimeUnit.MILLISECONDS,
+      true
+    );
   }
 
   private void notifyUserStatusChanged (long userId, TdApi.UserStatus status, boolean uiOnly) {

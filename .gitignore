@@ -42,6 +42,8 @@ obj/
 *.aab
 *.ap_
 *.idsig
+/tests
+
 libc++_shared.so
 
 # Signing material and local secrets
@@ -54,3 +56,6 @@ libc++_shared.so
 *.log
 hs_err_pid*
 replay_pid*
+
+# All module build directories
+build/
