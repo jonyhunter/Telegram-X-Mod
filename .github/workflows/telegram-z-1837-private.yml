@@ -60,7 +60,8 @@ jobs:
           test -x "$SDK_ROOT/build-tools/37.0.0/zipalign"
           df -h .
           rustup set auto-self-update disable
-          rustup toolchain install 1.99.1 --profile minimal --target aarch64-linux-android
+          rustup toolchain install 1.99.1 --profile minimal --component rust-src --target aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+          test -d "$(rustc +1.99.1 --print sysroot)/lib/rustlib/src/rust/library"
       - name: Configure release-mode build with disposable CI signing key
         run: |
           set -euo pipefail
