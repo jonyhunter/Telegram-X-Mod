@@ -47,6 +47,7 @@ import org.thunderdog.challegram.core.WatchDogContext;
 import org.thunderdog.challegram.data.TD;
 import org.thunderdog.challegram.player.AudioController;
 import org.thunderdog.challegram.player.TGPlayerController;
+import org.thunderdog.challegram.sync.SyncHelper;
 import org.thunderdog.challegram.tool.UI;
 import org.thunderdog.challegram.unsorted.AppContext;
 import org.thunderdog.challegram.unsorted.Settings;
@@ -256,6 +257,7 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
           if (hasInstance.getAndSet(true))
             throw new AssertionError();
           instance = new TdlibManager(firstAccountId, forceService);
+          instance.startCheckingPushErrors();
         }
       }
     }
@@ -730,7 +732,7 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
   @Override
   public Iterator<TdlibAccount> iterator () {
     List<TdlibAccount> accounts = new ArrayList<>(this.accounts);
-    Collections.sort(accounts, (a, b) -> {
+    ArrayUtils.insertionSort(accounts, (a, b) -> {
       boolean aCurrent = a == currentAccount;
       boolean bCurrent = b == currentAccount;
       if (aCurrent != bCurrent) {
@@ -813,7 +815,7 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
     if (accountsSorted.size() != activeAccounts.size() || accountsMod != accountsModCount) {
       accountsSorted.clear();
       accountsSorted.addAll(activeAccounts);
-      Collections.sort(accountsSorted, lastUsageComparator);
+      ArrayUtils.insertionSort(accountsSorted, lastUsageComparator);
       accountsMod = accountsModCount;
     }
     TdlibAccount account = account(accountId);
@@ -1409,6 +1411,7 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
     TdlibAccount account = account(accountId);
     if (account.setDeviceRegistered(isRegistered)) {
       saveAccountFlags(account);
+      checkPushErrors();
     }
     if (!isRegistered) {
       TdlibSettingsManager.unregisterDevice(accountId);
@@ -1655,6 +1658,7 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
         }
       }
       global().notifyTokenStateChanged(newState, error, fullError);
+      global().notifyResolvableProblemAvailabilityMightHaveChanged();
       if (newState == TokenState.ERROR && !StringUtils.isEmpty(error)) {
         String reportedError = Settings.instance().getReportedPushServiceError();
         if (reportedError == null || !reportedError.equals(error)) {
@@ -1669,11 +1673,61 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
           Settings.instance().setReportedPushServiceError(null);
         }
       }
+      checkPushErrors();
     }
   }
 
   public boolean hasTokenError () {
     return tokenState == TokenState.ERROR;
+  }
+
+  public static boolean hasPushErrors () {
+    TdlibManager manager = instance;
+    if (manager != null) {
+      return manager.hasPushErrorsImpl();
+    }
+    return Settings.instance().getReportedPushServiceError() != null;
+  }
+
+  private boolean hasPushErrorsImpl () {
+    if (hasTokenError() || Settings.instance().getReportedPushServiceError() != null) {
+      return true;
+    }
+    final int size = accounts.size();
+    for (int accountId = 0; accountId < size; accountId++) {
+      TdlibAccount account = account(accountId);
+      if (!account.isUnauthorized() && !account.isService() && !account.isDeviceRegistered()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private final Object pushErrorsLock = new Object();
+  private boolean checksPushErrors, hadPushErrors;
+
+  private void startCheckingPushErrors () {
+    synchronized (pushErrorsLock) {
+      checksPushErrors = true;
+    }
+    checkPushErrors();
+  }
+
+  private void checkPushErrors () {
+    synchronized (pushErrorsLock) {
+      if (!checksPushErrors) {
+        return;
+      }
+      boolean hasPushErrors = hasPushErrorsImpl();
+      if (hadPushErrors == hasPushErrors) {
+        return;
+      }
+      hadPushErrors = hasPushErrors;
+    }
+    SyncHelper.updatePeriodicSync(AppContext.get());
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+      UI.startNotificationService();
+    }
   }
 
   @TokenState
@@ -2141,6 +2195,7 @@ public class TdlibManager implements Iterable<TdlibAccount>, UI.StateListener {
     boolean changed = account.isUnauthorized() != isUnauthorized;
     if (account.setUnauthorized(isUnauthorized, userId)) {
       saveAccount(account, ACCOUNT_AUTHORIZATION_CHANGED);
+      checkPushErrors();
     }
     runOnUiThread(() -> {
       if (changed) {

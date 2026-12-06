@@ -2,7 +2,13 @@
 
 本文档记录 Telegram Z 相对上游 `TGX-Android/Telegram-X` 的核心二次开发内容。后续同步上游 `main` 后，可按本文逐项恢复与验证。
 
-## 变更来源
+## 1837 Beta 当前恢复说明（2026-12-06）
+
+精确上游：`65d87dec04e77f9fe7307e9e7c3bb37c5cbb9364`；原定制基线：`25cb0cc7a3464a68db65700228d0072424d73f0e`。合并保留原相对上游定制的 19 个文件；本次完整 Android 构建尚未验证，已通过生产方法提取的 14 项存储与 11 项分享/语言检查。
+
+请优先采用根目录 AGENTS.md 的最新 1837 配置、工具链与验证命令。下面原手册中 1829 之前的配置/命令属于历史方案，不要直接复制到 1837；特别是 ABI flavor、JDK 21、ConfigurationPlugin、FetchLanguagesTask、跳过 Firebase 检查以及 APK 示例。当前全局 ABI 过滤、无 Firebase 推送配置及版本号逻辑均由当前源码提供；定制行为需以现有实现为准。
+
+## 历史变更来源
 
 - 主仓库提交：`105bfdc171a741c86f7f5de906fa03c62703a4d0`，短 SHA 为 `105bfdc1`，提交标题为 `Apply Telegram Z storage and build configuration`。
 - `vkryl/leveldb` 子模块提交：`30755c231292d21c02cfb740f20891275fe86d58`，短 SHA 为 `30755c23`，提交标题为 `Respect app.abis in leveldb build`。
@@ -45,7 +51,7 @@ parameters.databaseDirectory = TdlibManager.getTdlibDirectory(accountId, false);
 parameters.filesDirectory = TdlibManager.getTdlibDirectory(accountId, !isService);
 ```
 
-## 恢复步骤
+## 历史恢复步骤（旧结构，不直接用于 1837）
 
 1. 恢复 TDLib 目录逻辑
 
@@ -151,7 +157,7 @@ parameters.filesDirectory = TdlibManager.getTdlibDirectory(accountId, !isService
 
    该 provider 使用的是 `getExternalFilesDir(null)`，不是 `/sdcard/TelegramZ`。恢复时不要把它当作 TDLib 外部媒体目录迁移入口；TDLib 迁移入口仍是 `TdlibManager.getTdlibDirectory(...)`。
 
-## 验证命令
+## 历史验证命令（旧版示例，不适用于 1837）
 
 Debug 真机测试包：
 
@@ -218,7 +224,7 @@ adb shell ls -la /sdcard/TelegramZ/temp
 /sdcard/TelegramZ/photos/<tdlib media files>
 ```
 
-## 恢复检查清单
+## 历史恢复检查清单（1837 使用 AGENTS.md）
 
 - `app/src/main/java/org/thunderdog/challegram/telegram/TdlibManager.java`：`allowExternal == true` 使用 `/sdcard/TelegramZ`，并创建 `.nomedia`。
 - `app/src/main/java/org/thunderdog/challegram/telegram/Tdlib.java`：`databaseDirectory` 继续传 `false`，`filesDirectory` 继续传 `!isService`。
@@ -239,3 +245,15 @@ adb shell ls -la /sdcard/TelegramZ/temp
 - `vkryl/leveldb` 的 ABI 修复需要单独检查，因为它是子模块内提交。
 - 如果 Android 11 及以上没有授予 all-files access，`/sdcard/TelegramZ` 可能不可用；实现必须能 fallback，避免 TDLib 初始化失败。
 - `TgxCacheDocumentsProvider.java` 当前不是 `/sdcard/TelegramZ` 的路径控制点，不要围绕它修改 TDLib 媒体缓存目录。
+
+
+## 1837 复核清单
+
+- 普通账号媒体优先写入 `/sdcard/TelegramZ`，多帐号使用 `x_accountN`；不可用时依次回退应用专属外部目录及私有内部目录；非创建查找不得产生目录或探针文件。
+- 数据库和服务账号保持私有内部存储；权限改变不意味着自动迁移旧文件。
+- 保留 all-files access 声明、简体中文资源、导出分享 URI 授权及多文件 chooser 行为。
+- `app.disable_push=true`；检查 FirebaseInitProvider、FirebaseInstanceIdReceiver、FirebaseMessagingService、FirebaseListenerService 禁用；不得用跳过校验替代正常配置。
+- 1837 的 `findAbiFilters`、`tgx-module` 全局过滤约束 LevelDB 等库，不恢复已删除的旧 ABI flavor 代码。
+- 核验完整递归 gitlinks、TDLib LFS、目标 ABI、签名、资源、APK ZIP/ELF 对齐与 SHA-256。签名输入须独立保存，禁止提交。
+- 保留源代码、构建日志、工具链信息、APK 与哈希；生成时间与上传时间分别记录。
+- 真实 Android 权限、安装升级、登录、通话、图片/GIF 渲染、共享存储和多账号运行必须独立真机验证。不得操作主帐号的破坏性生命周期测试。

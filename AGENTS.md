@@ -2,9 +2,13 @@
 
 用户母语是简体中文。除功能代码、系统 API、第三方库名称、协议字段、配置键名、包名、命名空间、英文日志、专业术语、技能名称等必须保持原文的内容外，所有对外可见内容均使用简体中文。
 
-## 当前上游结构说明（2026-11-13 重建）
+## 当前上游结构说明（2026-12-06，1837 Beta）
 
-当前已同步上游版本 1829（`7fe047c8861677845621922522c651bac6924d0c`）。以下旧构建示例仅为历史上下文：当前需要 JDK 25，使用 `:app:assembleLatestRelease -Pabi=arm64`。ABI flavor 已由 `Extensions.findAbiFilters` 全局过滤器取代，通过 `tgx-module` 同时约束 LevelDB 等原生库。`app.languages`、`app.output_version_code`、`app.disable_push` 在 `AppConfigurationSource` 解析。不要恢复已删除的 `ConfigurationPlugin`、`BaseTask`、`GitVersionValueSource`。语言更新任务现为 `fetchLocalizedStrings`。完整说明见 `docs/TELEGRAM_Z_CUSTOMIZATIONS.md`。
+当前源代码合并了上游 1837 Beta（`65d87dec04e77f9fe7307e9e7c3bb37c5cbb9364`），保留 1829 定制基线 `25cb0cc7a3464a68db65700228d0072424d73f0e`。当前工具链配置为 JDK 25、Gradle 9.9.3、AGP 9.5.3、Rust 1.99.1、NDK 30.0.16248370、SDK android-37.2、Build Tools 37.0.0、CMake 3.22.1。以下命令依据当前源码结构编写，尚未完成 1837 的完整构建验证；不可声称已生成 1837 APK。14 个存储场景、11 个分享/语言环境断言已通过定向测试。
+
+ABI flavor 已由 `Extensions.findAbiFilters` 全局过滤器取代，通过 `tgx-module` 同时约束原生库。`app.languages`、`app.output_version_code`、`app.disable_push` 在 `AppConfigurationSource` 解析。不要恢复已删除的 `ConfigurationPlugin`、`BaseTask`、`GitVersionValueSource`。语言更新任务现为 `fetchLocalizedStrings`，无需为构建跳过验证任务。完整说明见 `docs/TELEGRAM_Z_CUSTOMIZATIONS.md`。
+
+历史代码片段仅供理解原始需求；当前生产源码以及本节和恢复手册优先。不要直接把旧实现覆盖到新版本。
 
 ## 二次开发恢复手册
 
@@ -233,91 +237,44 @@ adb shell ls -la /sdcard/TelegramZ/temp
 /sdcard/TelegramZ/photos/<tdlib media files>
 ```
 
-## 构建配置
+## 构建配置与验证（1837，待完整构建确认）
 
-`.codex-tools/` 目录下有编译使用的 JDK 和签名文件。
-
-JDK 根目录：
-
-```text
-G:\TelegramZ\.codex-tools\jdk21\jdk-21.0.11+10
-```
-
-`local.properties` 必须包含：
+本机安装 JDK 25，并按 `version.properties` 安装 Android SDK/NDK/CMake/Rust；使用仓库 Gradle wrapper。保留原签名文件，签名材料和 `local.properties` 不得提交。以下路径按实际机器填写：
 
 ```properties
+sdk.dir=<SDK目录>
+rust.dir=<Rustup目录>
 app.id=app.jony.tgz
 app.name=Telegram Z
 app.abis=arm64
 app.languages=en,zh-hans
 app.output_version_code=1789000
-keystore.file=G\:\\TelegramZ\\.codex-tools\\signing\\release-keystore.properties
+app.disable_push=true
+keystore.file=<本机签名属性文件路径>
 ```
 
-`app/google-services.json` 中所有 Android `package_name` 必须是：
+`app.disable_push=true` 禁用 Firebase Messaging，不需要匹配的 Firebase JSON；不跳过 `validateApiTokens`。Firebase SMS 登录与消息推送不是同一功能，登录仍需独立验证。实际 API 配置不得公开。
 
-```text
-app.jony.tgz
+```sh
+git submodule update --init --recursive
+git -C tdlib lfs pull
+git submodule status --recursive
+python3 scripts/tests/test_telegram_z_storage.py
+python3 scripts/tests/test_telegram_z_share.py
+./gradlew :app:externalNativeBuildLatestRelease -Pabi=arm64 --console=plain
+./gradlew :app:assembleLatestRelease -Pabi=arm64 --console=plain
+./gradlew :app:lintLatestRelease -Pabi=arm64 --console=plain
 ```
 
-## 只编译 arm64
+Windows 使用 `gradlew.bat`；确认依赖已缓存后才使用 `--offline`。单独编译原生库、打包、lint 降低内存争用。递归子模块必须与 gitlink 一致；TDLib 的 arm64 LFS 文件必须是实际二进制而非指针。通过构建日志确认只编译 arm64，通过 APK 内容确认 ABI。旧版 `assembleLatestArm64Release` 和 `-x updateLanguages` 命令不适用。
 
-Gradle 必须读取 `app.abis=arm64` 并禁用非 arm64 变体。
+验证实际生成 APK（以下变量按真实路径设置）：
 
-`app/build.gradle.kts` 的 `androidComponents.beforeVariants` 必须包含 ABI 过滤：
-
-```kotlin
-(config.abiFlavors.isEmpty() || config.abiFlavors.contains(abiFlavor))
+```sh
+apksigner verify --verbose --print-certs "$APK"
+aapt dump badging "$APK"
+zipalign -c -P 16 -v 4 "$APK"
+sha256sum "$APK"
 ```
 
-`vkryl/leveldb/build.gradle.kts` 也必须读取 `local.properties` 的 `app.abis`，并设置：
-
-```kotlin
-ndk.abiFilters.addAll(selectedAbiFilters)
-```
-
-最终构建日志中不得出现：
-
-```text
-armeabi-v7a
-x86
-x86_64
-arm32
-x64
-universal
-```
-
-## 编译命令
-
-Debug 真机测试包：
-
-```powershell
-$env:JAVA_HOME='G:\TelegramZ\.codex-tools\jdk21\jdk-21.0.11+10'
-.\gradlew.bat :app:assembleLatestArm64Debug -x updateLanguages --offline --console=plain
-```
-
-Release 包：
-
-```powershell
-$env:JAVA_HOME='G:\TelegramZ\.codex-tools\jdk21\jdk-21.0.11+10'
-.\gradlew.bat :app:assembleLatestArm64Release -x validateApiTokens -x updateLanguages --offline --console=plain
-```
-
-`validateApiTokens` 需要真实 Firebase 控制台为 `app.jony.tgz` 生成的 `google-services.json`。本地使用旧 Firebase App ID 编译 release 时跳过该任务。
-
-## APK 验证命令
-
-```powershell
-D:\Android\SDK\build-tools\37.0.0\apksigner.bat verify --verbose G:\TelegramZ\app\build\outputs\apk\latestArm64\release\Telegram-Z-0.28.9.1788-arm64-v8a.apk
-D:\Android\SDK\build-tools\37.0.0\aapt.exe dump badging G:\TelegramZ\app\build\outputs\apk\latestArm64\release\Telegram-Z-0.28.9.1788-arm64-v8a.apk
-```
-
-期望结果：
-
-```text
-package name: app.jony.tgz
-versionCode: 1789000
-native-code: arm64-v8a
-locales: --_--, zh
-signature: APK Signature Scheme v2 verified
-```
+期望包名 `app.jony.tgz`、versionCode 1789000、arm64-v8a、Android 13+、英文及简体中文、原签名证书；同时检查合并 Manifest 中 Firebase Messaging 组件被禁用。以真实 APK 结果为准，不能以源码推断代替实测。安装和升级、帐号/媒体/通话/登录须在独立测试设备验证；不得卸载、清除用户主安装数据。

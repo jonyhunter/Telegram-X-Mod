@@ -98,6 +98,7 @@ import androidx.media3.exoplayer.hls.DefaultHlsExtractorFactory;
 import androidx.media3.exoplayer.hls.HlsExtractorFactory;
 import androidx.media3.exoplayer.hls.HlsMediaChunkExtractor;
 import androidx.media3.exoplayer.hls.HlsMediaSource;
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.ProgressiveMediaSource;
@@ -154,6 +155,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.RandomAccessFile;
 import java.lang.ref.SoftReference;
+import java.lang.reflect.Method;
 import java.net.URI;
 import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
@@ -195,6 +197,7 @@ import okio.BufferedSource;
 import okio.Okio;
 import okio.Sink;
 import okio.Source;
+import tgx.player.VideoDecoders;
 import tgx.td.Td;
 import tgx.td.data.HlsPath;
 import tgx.td.data.HlsVideo;
@@ -214,8 +217,14 @@ public class U {
     return 0;
   }
 
+  private static final long MAX_GZIP_CONTENT_SIZE = 16 * 1024 * 1024;
+
   public static String gzipFileToString (String path) {
     try (BufferedSource buffer = Okio.buffer(Okio.source(new GZIPInputStream(new FileInputStream(path))))) {
+      if (buffer.request(MAX_GZIP_CONTENT_SIZE + 1)) {
+        Log.w(Log.TAG_GIF_LOADER, "Unpacked gzip is too large, path: %s", path);
+        return null;
+      }
       return buffer.readString(StringUtils.UTF_8);
     } catch (Throwable t) {
       Log.w(Log.TAG_GIF_LOADER, "Cannot decode gzip, path: %s", t, path);
@@ -718,13 +727,24 @@ public class U {
   }
 
   public static ExoPlayer newExoPlayer (Context context, boolean preferExtensions) {
+    return newExoPlayer(context, preferExtensions, MediaCodecSelector.DEFAULT);
+  }
+
+  public static ExoPlayer newExoPlayer (
+    Context context,
+    boolean preferExtensions,
+    MediaCodecSelector decoderSelector
+  ) {
     // new AdaptiveVideoTrackSelection.Factory(new DefaultBandwidthMeter())
     // DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
     // DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
     final int extensionMode = preferExtensions || org.thunderdog.challegram.unsorted.Settings.instance().getNewSetting(org.thunderdog.challegram.unsorted.Settings.SETTING_FLAG_FORCE_EXO_PLAYER_EXTENSIONS) ?
       DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER :
       DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON;
-    final RenderersFactory renderersFactory = new DefaultRenderersFactory(context).setExtensionRendererMode(extensionMode);
+    final RenderersFactory renderersFactory = new DefaultRenderersFactory(context)
+      .setExtensionRendererMode(extensionMode)
+      .setEnableDecoderFallback(true)
+      .setMediaCodecSelector(decoderSelector);
     final MediaSource.Factory mediaSourceFactory = new DefaultMediaSourceFactory(context, new DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true));
     final AnalyticsCollector analyticsCollector;
     if (Log.getLogLevel() > Log.LEVEL_ASSERT) {
@@ -809,6 +829,7 @@ public class U {
       public DataSource redirectDataSource (Uri uri) {
         if (uri.equals(manifestUri)) {
           String playlistData = hlsVideo.multivariantPlaylistData(
+            VideoDecoders.getVideoDecoderSupport(),
             BuildConfig.DEBUG
           );
           return new ByteArrayDataSource(playlistData.getBytes());
@@ -1346,13 +1367,33 @@ public class U {
     UI.showToast(R.string.NoAppToOpen, Toast.LENGTH_SHORT);
   }
 
+  private static Method hiddenDurationScale;
+  private static boolean noHiddenDurationScale;
+
   public static float getAnimationScale (Context context) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
       return ValueAnimator.getDurationScale();
     }
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O && !noHiddenDurationScale) {
+      // Unlike the setting, it's 0 while battery saver of Android 5.0–7.1 turns animators off
+      try {
+        if (hiddenDurationScale == null) {
+          hiddenDurationScale = ValueAnimator.class.getMethod("getDurationScale");
+        }
+        return (Float) hiddenDurationScale.invoke(null);
+      } catch (Throwable t) {
+        noHiddenDurationScale = true;
+      }
+    }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
       try {
         return Settings.Global.getFloat(context.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1.0f);
+      } catch (Throwable ignored) { }
+    } else {
+      try {
+        @SuppressWarnings("deprecation")
+        String key = Settings.System.ANIMATOR_DURATION_SCALE;
+        return Settings.System.getFloat(context.getContentResolver(), key, 1.0f);
       } catch (Throwable ignored) { }
     }
     return 1.0f;
@@ -2288,7 +2329,15 @@ public class U {
     return measureText(in, p);
   }
 
-  public static float measureTextRun (@Nullable CharSequence in, int start, int end, @NonNull Paint p, boolean isRtl) {
+  public static float measureTextRun (
+    @Nullable CharSequence in,
+    int start,
+    int end,
+    int contextStart,
+    int contextEnd,
+    @NonNull Paint p,
+    boolean isRtl
+  ) {
     final int count = end - start;
 
     if (StringUtils.isEmpty(in) || count <= 0) {
@@ -2296,7 +2345,7 @@ public class U {
     }
 
     if (Config.USE_TEXT_ADVANCE && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-      return p.getRunAdvance(in, start, end, 0, in.length(), isRtl, end);
+      return p.getRunAdvance(in, start, end, contextStart, contextEnd, isRtl, end);
     }
 
     return measureText(in, start, end, p);
@@ -2416,10 +2465,25 @@ public class U {
     return rotation;
   }
 
+  @Nullable
+  public static String formatHardening (int hardening) {
+    if (hardening == N.HARDENING_NOT_BUILT) {
+      return null;
+    }
+    boolean hasPac = BitwiseUtils.hasFlag(hardening, N.HARDENING_PAC);
+    boolean hasBti = BitwiseUtils.hasFlag(hardening, N.HARDENING_BTI);
+    if (hasPac && hasBti) {
+      return "PAC, BTI";
+    }
+    return hasPac ? "PAC" : hasBti ? "BTI" : "none";
+  }
+
   public static String getUsefulMetadata (@Nullable Tdlib tdlib) {
     AppBuildInfo buildInfo = org.thunderdog.challegram.unsorted.Settings.instance().getCurrentBuildInformation();
     String locale = Lang.getConfigurationLocale().toString();
     String appLocale = Lang.locale().toString();
+    // Also the report of a crash that happened before libraries were loaded
+    String hardening = N.isLoaded() ? formatHardening(N.getHardwareHardening()) : null;
     String metadata = Lang.getAppBuildAndVersion(tdlib) + " (" + BuildConfig.COMMIT + ")\n" +
       (!buildInfo.getPullRequests().isEmpty() ? "PRs: " + buildInfo.pullRequestsList() + "\n" : "") +
       (!"none".equals(BuildConfig.TGX_EXTENSION) ? "Extension: " + BuildConfig.TGX_EXTENSION + "\n" : "") +
@@ -2431,6 +2495,7 @@ public class U {
       "WebRTC: TGX-Android/webrtc@" + BuildConfig.WEBRTC_COMMIT + "\n" +
       "Android: " + SdkVersion.getPrettyName() + " (" + Build.VERSION.SDK_INT + ")" + "\n" +
       "Device: " + Build.MANUFACTURER + " " + Build.BRAND + " " + Build.MODEL + " (" + Build.DISPLAY + ")\n" +
+      (hardening != null ? "Hardware-assisted hardening: " + hardening + "\n" : "") +
       "Screen: " + Screen.widestSide() + "x" + Screen.smallestSide() + " (density: " + Screen.density() + ", fps: " + Screen.refreshRate() + ")" + "\n" +
       "Build: `" + Build.FINGERPRINT + "`\n" +
       "Package: " + AppContext.get().getPackageName() + "\n" +

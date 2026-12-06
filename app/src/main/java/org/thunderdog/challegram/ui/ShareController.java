@@ -184,7 +184,7 @@ public class ShareController extends TelegramViewController<ShareController.Args
     private TdApi.FormattedText text;
 
     private String shareText, shareButtonText;
-    private String exportText;
+    private CharSequence exportText;
 
     private TdApi.Game game;
     private long botUserId;
@@ -289,7 +289,7 @@ public class ShareController extends TelegramViewController<ShareController.Args
       this.telegramExportCaption = exportCaption;
     }
 
-    public Args setExport (String exportText) {
+    public Args setExport (CharSequence exportText) {
       this.exportText = exportText;
       return this;
     }
@@ -804,7 +804,7 @@ public class ShareController extends TelegramViewController<ShareController.Args
               textRes = R.string.ShareTextPlain;
               break;
             default:
-              Td.assertMessageContent_37851fea();
+              Td.assertMessageContent_e4738066();
               title1Res = R.string.ShareTitleMedia;
               title2Res = R.string.ShareTitleMediaX;
               textRes = R.string.ShareTextMedia;
@@ -2077,6 +2077,15 @@ public class ShareController extends TelegramViewController<ShareController.Args
     return selectedChats.size() == 1 && selectedChats.valueAt(0).isSelfChat();
   }
 
+  private boolean hasSelectedSecretChats () {
+    for (int i = 0; i < selectedChats.size(); i++) {
+      if (selectedChats.valueAt(i).isSecret()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   @Override
   public void onClick (View v) {
     final int viewId = v.getId();
@@ -3050,6 +3059,11 @@ public class ShareController extends TelegramViewController<ShareController.Args
           @Override
           public void onWantsOpenTextFormattingKeyboard () {
             openEmojiKeyboard();
+          }
+
+          @Override
+          public boolean allowTranslation () {
+            return !hasSelectedSecretChats();
           }
         });
 
