@@ -1,0 +1,154 @@
+# Authorized dedicated branch only; CI artifact encrypted before upload.
+# The CI key is disposable and is never the user's original key.
+name: Telegram Z 1837 verification
+on:
+  push:
+    branches: ['ci/telegram-z-1837-private-artifact']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx4G
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: a2c4ccfdf80bc8045cb5ae0fe6ae0e640b76cff2
+          fetch-depth: 0
+          submodules: recursive
+          lfs: true
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Verify exact source and dependencies
+        env:
+          EXPECTED_SHA: a2c4ccfdf80bc8045cb5ae0fe6ae0e640b76cff2
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          git merge-base --is-ancestor 65d87dec04e77f9fe7307e9e7c3bb37c5cbb9364 HEAD
+          git merge-base --is-ancestor 25cb0cc7a3464a68db65700228d0072424d73f0e HEAD
+          test "$(sed -n 's/^version.app=//p' version.properties)" = 1837
+          git submodule status --recursive | tee submodules.txt
+          ! grep -Eq '^[+-U]' submodules.txt
+          git -C tdlib lfs pull
+          git -C tdlib lfs fsck
+          df -h .
+          test "$(git rev-parse HEAD^{tree})" = 2e1bb9ef06ff1bde97a7919bcac66820a02a527e
+          test ! -f app/google-services.json
+      - name: Install pinned Android and Rust tools
+        run: |
+          set -euo pipefail
+          SDK_ROOT="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$SDK_ROOT/cmdline-tools"
+          curl --fail --location --retry 3 -o "$RUNNER_TEMP/android-commandline.zip" https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip
+          echo "4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583  $RUNNER_TEMP/android-commandline.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/android-commandline.zip" -d "$SDK_ROOT/cmdline-tools"
+          mv "$SDK_ROOT/cmdline-tools/cmdline-tools" "$SDK_ROOT/cmdline-tools/latest"
+          export ANDROID_SDK_ROOT="$SDK_ROOT"
+          export ANDROID_HOME="$SDK_ROOT"
+          printf 'ANDROID_SDK_ROOT=%s\nANDROID_HOME=%s\n' "$SDK_ROOT" "$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDKMANAGER"
+          (set +o pipefail; yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses)
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install 'platforms;android-37.2' 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;30.0.16248370' 'cmake;3.22.1'
+          test -x "$SDK_ROOT/build-tools/37.0.0/apksigner"
+          test -x "$SDK_ROOT/build-tools/37.0.0/zipalign"
+          df -h .
+          rustup set auto-self-update disable
+          rustup toolchain install 1.99.1 --profile minimal --component rust-src --target aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+          test -d "$(rustc +1.99.1 --print sysroot)/lib/rustlib/src/rust/library"
+      - name: Configure release-mode build with disposable CI signing key
+        run: |
+          set -euo pipefail
+          keytool -genkeypair -alias ci-only -keystore "$RUNNER_TEMP/ci-only.p12" -storetype PKCS12 -storepass ci-only-not-secret -keypass ci-only-not-secret -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Disposable CI build only'
+          cat > "$RUNNER_TEMP/ci-signing.properties" <<EOF
+          keystore.file=$RUNNER_TEMP/ci-only.p12
+          keystore.password=ci-only-not-secret
+          key.alias=ci-only
+          key.password=ci-only-not-secret
+          EOF
+          cat > local.properties <<EOF
+          sdk.dir=$ANDROID_SDK_ROOT
+          rust.dir=$HOME/.rustup
+          app.id=app.jony.tgz
+          app.name=Telegram Z
+          app.abis=arm64
+          app.languages=en,zh-hans
+          app.output_version_code=1789000
+          app.disable_push=true
+          keystore.file=$RUNNER_TEMP/ci-signing.properties
+          EOF
+      - name: Test and build
+        run: |
+          set -euo pipefail
+          mkdir -p ci-output
+          date -u +%FT%TZ | tee ci-output/start.txt
+          java -version 2>&1 | tee ci-output/java-version.txt
+          df -h . | tee ci-output/disk-start.txt
+          cp submodules.txt ci-output/
+          python3 scripts/tests/test_telegram_z_storage.py | tee ci-output/storage-test.txt
+          python3 scripts/tests/test_telegram_z_share.py | tee ci-output/share-test.txt
+          ./gradlew --no-daemon --max-workers=2 --console=plain :app:externalNativeBuildLatestRelease -Pabi=arm64 | tee ci-output/native.log
+          ./gradlew --no-daemon --max-workers=2 --console=plain :app:assembleLatestRelease -Pabi=arm64 | tee ci-output/assemble.log
+          if ! ./gradlew --no-daemon --max-workers=2 --console=plain :app:lintLatestRelease -Pabi=arm64 | tee ci-output/lint.log; then
+            cat app/build/intermediates/lint_intermediate_text_report/latestRelease/lintReportLatestRelease/lint-results-latestRelease.txt || true
+            exit 1
+          fi
+          date -u +%FT%TZ | tee ci-output/end.txt
+          git rev-parse HEAD > ci-output/source-sha.txt
+          find app/build/outputs/apk -type f -name '*.apk' -print
+          mapfile -t apks < <(find app/build/outputs/apk -type f -name '*.apk')
+          test "${#apks[@]}" = 1
+          cp "${apks[0]}" ci-output/Telegram-Z-1837-CI-NOT-FOR-INSTALL.apk
+          "$ANDROID_SDK_ROOT/build-tools/37.0.0/apksigner" verify --print-certs ci-output/Telegram-Z-1837-CI-NOT-FOR-INSTALL.apk
+          "$ANDROID_SDK_ROOT/build-tools/37.0.0/aapt" dump badging ci-output/Telegram-Z-1837-CI-NOT-FOR-INSTALL.apk | tee ci-output/badging.txt
+          sha256sum ci-output/*.apk > ci-output/SHA256SUMS
+          df -h . > ci-output/disk-end.txt
+          cp -a "$ANDROID_SDK_ROOT/build-tools/37.0.0" ci-output/signing-tools
+      - name: Encrypt artifact for private retrieval
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/artifact-recipient.pem" <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIEUTCCArmgAwIBAgIUcJgLwYy6d/Stp56d0vDi2ZwTcPgwDQYJKoZIhvcNAQEL
+          BQAwODE2MDQGA1UEAwwtVGVsZWdyYW0gWiAxODM3IGRpc3Bvc2FibGUgYXJ0aWZh
+          Y3QgdHJhbnNwb3J0MB4XDTI2MTIwNjExMTA0M1oXDTI3MDEwNTExMTA0M1owODE2
+          MDQGA1UEAwwtVGVsZWdyYW0gWiAxODM3IGRpc3Bvc2FibGUgYXJ0aWZhY3QgdHJh
+          bnNwb3J0MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAsOwJfKFSn2tN
+          UKFJ8q7hnh2fBjBhzaxQeR+LlsJDfhxEDHd6VUNIOzcEALxmbiunEcLMKWjNK4D5
+          UewStLHHzGzhToEtqyQEo/fcpvc00EtRnec85kTlSCsBFOuPZMTP3KyR+OAVq3g7
+          oAEfbcsTp9GmqN52mfbAr52Xz8pG4UGBomv5nyIVniCpplmK5LHMke/03AL1P83S
+          RnKv/QJ0akOiSeiocgui4mjy08KGbB5ooILI8eaQYaIkc8bDk8bWnUd+pYy8vQYQ
+          0iEiVWopXQ04/Z65t9gtwtrYdHxkiBqEG9gVjLZSV73MKyECAZkY0hwNe0wnG9w9
+          CmV+lhO6cttHkK+/doD3h+ZwZiDTBFQkttCEhMOexC7dwqeHjZkYvvNIitXh/CnU
+          T+eNriRt7/yRgWJpJ4m9LjHlAjWbiaR7T1+hrnbviTZ0WsNDJPd8fe+p59G0m1zq
+          xAbHdJOXiCO6GuOnC8hL9czbKbjfWPJK0hpgrYz8yBZeKyzsk/jnAgMBAAGjUzBR
+          MB0GA1UdDgQWBBQa5mRUvMxBhexf9rWvT+XedtLWgzAfBgNVHSMEGDAWgBQa5mRU
+          vMxBhexf9rWvT+XedtLWgzAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUA
+          A4IBgQBbxvvBR0FpCV7IVKepTOud0NEzPB19qdwSXVd2xxmB6ZuYFNszdCG4krR5
+          RJwkBVblbquKNbQ7zTZgySFK/zCCp7AfwHg9wn7l4jcMofNnaOS3RESOsEviwENL
+          IB78570RNUGcwBklaHLGdPnC7q5Pv2irFWjSPwZznPb5v7cgSg/hGlLVMtRh3lha
+          Jh64QySImKauPqGT/EjSDI8Kvoul1IEdq+ObtWMoI+98laQ7CK7owFawLs2bNgW5
+          pwKBi5FaPStfcSPMQzuu3YT8r4Arznn52Y3xZoq39jk4eoWeHNhEeDnoLj+lkY3m
+          C2qloQQ9Fq7484HH/fG43Wl2S9AqZZH5VydSYB9oA7uogRnuQJKK6BGfsXatcZ/L
+          6o25SgqNr57nCUQ8vbkUuKPrlLjdjf+Dp7SwWgze5epXjwrUfMc41IuXbADHvjQ8
+          LOidDMCFw0LoPHDA3J2qDB7BRhVrl+p8k4jTDbp09kVPhc5+U5J7sUK6HuOZPkAJ
+          ZqVTADM=
+          -----END CERTIFICATE-----
+          CERT
+          tar -C ci-output -czf "$RUNNER_TEMP/telegram-z-1837.tar.gz" .
+          openssl cms -encrypt -binary -aes256 -in "$RUNNER_TEMP/telegram-z-1837.tar.gz" -out telegram-z-1837-private.cms -outform DER "$RUNNER_TEMP/artifact-recipient.pem"
+          sha256sum telegram-z-1837-private.cms > telegram-z-1837-private.cms.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: telegram-z-1837-private-cms
+          path: |
+            telegram-z-1837-private.cms
+            telegram-z-1837-private.cms.sha256
+          retention-days: 3
+          if-no-files-found: error
