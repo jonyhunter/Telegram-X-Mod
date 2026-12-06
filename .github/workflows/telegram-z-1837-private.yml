@@ -43,7 +43,22 @@ jobs:
       - name: Install pinned Android and Rust tools
         run: |
           set -euo pipefail
-          sdkmanager --install 'platforms;android-37.2' 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;30.0.16248370' 'cmake;3.22.1'
+          SDK_ROOT="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$SDK_ROOT/cmdline-tools"
+          curl --fail --location --retry 3 -o "$RUNNER_TEMP/android-commandline.zip" https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip
+          echo "4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583  $RUNNER_TEMP/android-commandline.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/android-commandline.zip" -d "$SDK_ROOT/cmdline-tools"
+          mv "$SDK_ROOT/cmdline-tools/cmdline-tools" "$SDK_ROOT/cmdline-tools/latest"
+          export ANDROID_SDK_ROOT="$SDK_ROOT"
+          export ANDROID_HOME="$SDK_ROOT"
+          printf 'ANDROID_SDK_ROOT=%s\nANDROID_HOME=%s\n' "$SDK_ROOT" "$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDKMANAGER"
+          (set +o pipefail; yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses)
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install 'platforms;android-37.2' 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;30.0.16248370' 'cmake;3.22.1'
+          test -x "$SDK_ROOT/build-tools/37.0.0/apksigner"
+          test -x "$SDK_ROOT/build-tools/37.0.0/zipalign"
+          df -h .
           rustup set auto-self-update disable
           rustup toolchain install 1.99.1 --profile minimal --target aarch64-linux-android
       - name: Configure release-mode build with disposable CI signing key
@@ -90,6 +105,7 @@ jobs:
           "$ANDROID_SDK_ROOT/build-tools/37.0.0/aapt" dump badging ci-output/Telegram-Z-1837-CI-NOT-FOR-INSTALL.apk | tee ci-output/badging.txt
           sha256sum ci-output/*.apk > ci-output/SHA256SUMS
           df -h . > ci-output/disk-end.txt
+          cp -a "$ANDROID_SDK_ROOT/build-tools/37.0.0" ci-output/signing-tools
       - name: Encrypt artifact for private retrieval
         run: |
           set -euo pipefail
