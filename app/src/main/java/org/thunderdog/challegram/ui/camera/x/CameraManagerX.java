@@ -32,7 +32,6 @@ import androidx.camera.core.ImageCapture;
 import androidx.camera.core.ImageCaptureException;
 import androidx.camera.core.Preview;
 import androidx.camera.core.ZoomState;
-import androidx.camera.core.impl.UseCaseConfigFactory;
 import androidx.camera.core.resolutionselector.AspectRatioStrategy;
 import androidx.camera.core.resolutionselector.ResolutionSelector;
 import androidx.camera.lifecycle.ProcessCameraProvider;
@@ -258,10 +257,9 @@ public class CameraManagerX extends CameraManager<PreviewView> {
     if (ratio != AspectRatio.RATIO_DEFAULT) {
       recorder.setAspectRatio(ratio);
     }
-    return new VideoCapture.Builder<>(recorder.build())
-      .setCaptureType(UseCaseConfigFactory.CaptureType.VIDEO_CAPTURE)
-      .setTargetRotation(getSurfaceRotation())
-      .build();
+    VideoCapture<Recorder> capture = VideoCapture.withOutput(recorder.build());
+    capture.setTargetRotation(getSurfaceRotation());
+    return capture;
   }
 
   private static boolean cameraXConfigured;
